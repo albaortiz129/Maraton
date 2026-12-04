@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/security.php';
+require_once __DIR__.'/avatar.php';
 ini_set('display_errors','0');
 ini_set('log_errors','1');
 umask(0077);
@@ -124,7 +125,7 @@ function saveNormalized(PDO $db,int $uid,array $input):string {
   }catch(Throwable $error){if($db->inTransaction())$db->rollBack();throw $error;}
 }
 function loadNormalized(PDO $db,int $uid):?array {
-  $q=$db->prepare('SELECT * FROM user_profiles WHERE user_id=?');$q->execute([$uid]);$profile=$q->fetch(PDO::FETCH_ASSOC);if(!$profile)return null;$state=['watching'=>[],'watchlist'=>[],'watched'=>[],'watchedEpisodes'=>[],'showStatus'=>[],'ratings'=>[],'history'=>[],'profile'=>['bio'=>$profile['bio'],'avatarColor'=>$profile['avatar_color'],'theme'=>$profile['theme']??'light'],'name'=>$profile['display_name']];
+  $q=$db->prepare('SELECT * FROM user_profiles WHERE user_id=?');$q->execute([$uid]);$profile=$q->fetch(PDO::FETCH_ASSOC);if(!$profile)return null;$state=['watching'=>[],'watchlist'=>[],'watched'=>[],'watchedEpisodes'=>[],'showStatus'=>[],'ratings'=>[],'history'=>[],'profile'=>['bio'=>$profile['bio'],'avatarColor'=>$profile['avatar_color'],'theme'=>$profile['theme']??'light','avatarVersion'=>avatarVersion($db,$uid)],'name'=>$profile['display_name']];
   $q=$db->prepare('SELECT * FROM show_tracking WHERE user_id=?');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row){$id=(string)$row['show_id'];if((int)$row['is_tracking']){$state['watching'][$id]=(int)$row['progress_count'];$state['showStatus'][$id]=$row['status'];}if((int)$row['in_watchlist'])$state['watchlist'][]=(int)$row['show_id'];if($row['rating']!==null)$state['ratings'][$id]=(int)$row['rating'];}
   $q=$db->prepare('SELECT show_id,season,episode FROM watched_episodes WHERE user_id=? ORDER BY season,episode');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row)$state['watchedEpisodes'][(string)$row['show_id']][]=$row['season'].'-'.$row['episode'];
   $q=$db->prepare('SELECT show_id,title,episode_label,watched_at FROM watch_history WHERE user_id=? ORDER BY id DESC LIMIT 200');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row)$state['history'][]=['showId'=>(int)$row['show_id'],'title'=>$row['title'],'episode'=>$row['episode_label'],'at'=>$row['watched_at']];
@@ -144,6 +145,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
   }
   if($action==='register')consumeActionLimit($db,'register-global',30,3600);
 }
+avatarRoute($db,$action);
 if($action==='health')out(['ok'=>true]);
 if($action==='image'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdbImage((string)($_GET['path']??''));
 if($action==='status'){

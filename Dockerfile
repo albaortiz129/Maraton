@@ -1,8 +1,9 @@
 FROM php:8.3-apache
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsqlite3-dev \
-    && docker-php-ext-install pdo_sqlite \
+    && apt-get install -y --no-install-recommends libsqlite3-dev libpng-dev libjpeg62-turbo-dev \
+    && docker-php-ext-configure gd --with-jpeg \
+    && docker-php-ext-install pdo_sqlite gd \
     && apt-get purge -y --auto-remove libsqlite3-dev \
     && rm -rf /var/lib/apt/lists/* \
     && a2enmod headers rewrite \
@@ -17,7 +18,7 @@ RUN sed -i 's/\r$//' /usr/local/bin/maraton-entrypoint \
     && chmod +x /usr/local/bin/maraton-entrypoint
 
 WORKDIR /var/www/html
-COPY api.php security.php app.js icon.svg index.html manifest.webmanifest styles.css sw.js ./
+COPY api.php security.php avatar.php app.js icon.svg index.html manifest.webmanifest styles.css sw.js ./
 
 ENV MARATON_DATA_DIR=/var/lib/maraton \
     MARATON_HTTPS=0

@@ -238,6 +238,9 @@ h1,h2,h3 { text-wrap:balance; }.section-head h1 { font-size:clamp(36px,5vw,60px)
 .brand > span:last-child { display: block; line-height: 1; }
 .search-icon { width: 20px; height: 20px; flex: 0 0 20px; color: var(--muted); }
 .profile-editor { max-width: 720px; margin-inline: auto; }
+.avatar, .profile-avatar { overflow: hidden; }
+.avatar-photo { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+.avatar:has(.avatar-photo) { padding: 0; }
 .profile-dashboard { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .personal-rating { margin: 0 0 22px; padding: 18px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 16px; }
 .personal-rating label { font-weight: 800; }
