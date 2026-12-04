@@ -1,5 +1,9 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/security.php';
+ini_set('display_errors','0');
+ini_set('log_errors','1');
+umask(0077);
 
 $configuredDir=trim((string)getenv('MARATON_DATA_DIR'));
 $dir=$configuredDir!==''?$configuredDir:__DIR__.DIRECTORY_SEPARATOR.'data';
@@ -59,13 +63,13 @@ $db->exec('CREATE TABLE IF NOT EXISTS action_attempts(client_key TEXT PRIMARY KE
 $db->exec('CREATE TABLE IF NOT EXISTS password_reset_tokens(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)');
 
 function out(array $value,int $code=200):never { http_response_code($code);echo json_encode($value,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit; }
-function body():array { if((int)($_SERVER['CONTENT_LENGTH']??0)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$raw=file_get_contents('php://input')?:'{}';if(strlen($raw)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$value=json_decode($raw,true);if(!is_array($value))out(['error'=>'JSON no válido'],400);return $value; }
-function clientIp():string { $remote=(string)($_SERVER['REMOTE_ADDR']??'local');if(getenv('MARATON_TRUST_PROXY')!=='1')return $remote;$forwarded=trim(explode(',',(string)($_SERVER['HTTP_X_FORWARDED_FOR']??''))[0]);return filter_var($forwarded,FILTER_VALIDATE_IP)!==false?$forwarded:$remote; }
+function body():array { if((int)($_SERVER['CONTENT_LENGTH']??0)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$raw=file_get_contents('php://input',false,null,0,2097153)?:'{}';if(strlen($raw)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$value=json_decode($raw,true);if(!is_array($value))out(['error'=>'JSON no válido'],400);if(!empty($_SESSION['user_id']))enforceWriteBudget($GLOBALS['db'],userId(),$value);return $value; }
+function clientIp():string { return safeClientIp(); }
 function userId():int { global $db;if(empty($_SESSION['user_id']))out(['error'=>'Debes iniciar sesión'],401);$uid=(int)$_SESSION['user_id'];$query=$db->prepare('SELECT auth_version FROM users WHERE id=?');$query->execute([$uid]);$version=$query->fetchColumn();if($version===false)out(['error'=>'Debes iniciar sesión'],401);if(!isset($_SESSION['auth_version']))$_SESSION['auth_version']=(int)$version;if((int)$_SESSION['auth_version']!==(int)$version){$_SESSION=[];session_destroy();out(['error'=>'Tu sesión ha caducado'],401);}return $uid; }
 function cleanUser(array $user):array { return ['id'=>(int)$user['id'],'name'=>$user['name'],'username'=>$user['username'],'email'=>(string)($user['email']??'')]; }
 function csrfToken():string { if(empty($_SESSION['csrf']))$_SESSION['csrf']=bin2hex(random_bytes(32));return $_SESSION['csrf']; }
 function requireCsrf():void { $given=(string)($_SERVER['HTTP_X_CSRF_TOKEN']??'');if($given===''||!hash_equals(csrfToken(),$given))out(['error'=>'Solicitud no autorizada'],403); }
-function consumeActionLimit(PDO $db,string $key,int $limit,int $window):void { $now=time();$cleanup=$db->prepare('DELETE FROM action_attempts WHERE window_started<?');$cleanup->execute([$now-86400]);$query=$db->prepare('SELECT attempts,window_started FROM action_attempts WHERE client_key=?');$query->execute([$key]);$row=$query->fetch(PDO::FETCH_ASSOC);if($row&&$now-(int)$row['window_started']<$window&&(int)$row['attempts']>=$limit)out(['error'=>'Demasiadas solicitudes. Inténtalo más tarde'],429);$query=$db->prepare('INSERT INTO action_attempts(client_key,attempts,window_started) VALUES(?,1,?) ON CONFLICT(client_key) DO UPDATE SET attempts=CASE WHEN ?-window_started>=? THEN 1 ELSE attempts+1 END,window_started=CASE WHEN ?-window_started>=? THEN ? ELSE window_started END');$query->execute([$key,$now,$now,$window,$now,$window,$now]); }
+function consumeActionLimit(PDO $db,string $key,int $limit,int $window):void { atomicActionLimit($db,$key,$limit,$window); }
 function smtpConfigured():bool { foreach(['MARATON_SMTP_HOST','MARATON_SMTP_USER','MARATON_SMTP_PASSWORD','MARATON_SMTP_FROM','MARATON_PUBLIC_URL'] as $name)if(trim((string)getenv($name))==='')return false;return true; }
 function smtpRead($socket,array $expected):string { $response='';while(($line=fgets($socket,515))!==false){$response.=$line;if(strlen($line)>=4&&$line[3]===' ')break;}if($response===''||!in_array((int)substr($response,0,3),$expected,true))throw new RuntimeException('SMTP response error');return $response; }
 function smtpCommand($socket,string $command,array $expected):void { if(fwrite($socket,$command."\r\n")===false)throw new RuntimeException('SMTP write error');smtpRead($socket,$expected); }
@@ -74,14 +78,17 @@ function serveTmdbImage(string $path):never {
   global $dir;
   userId();
   // Image downloads must not serialize all other requests in this session.
+  consumeActionLimit($GLOBALS['db'],'image-user:'.userId(),240,60);
   session_write_close();
   if(!preg_match('~^/t/p/(w500|original)/([a-zA-Z0-9._-]+)$~',$path,$parts))out(['error'=>'Imagen no válida'],422);
   $cacheDir=$dir.DIRECTORY_SEPARATOR.'posters';
   if(!is_dir($cacheDir))mkdir($cacheDir,0700,true);
   $cacheFile=$cacheDir.DIRECTORY_SEPARATOR.hash('sha256',$path).'.image';
   if(!is_file($cacheFile)||filesize($cacheFile)===0){
+    $used=0;foreach(glob($cacheDir.DIRECTORY_SEPARATOR.'*.image')?:[] as $cached)$used+=(int)filesize($cached);
+    if($used>=536870912)out(['error'=>'Caché de imágenes llena'],507);
     $context=stream_context_create(['http'=>['timeout'=>10,'follow_location'=>0,'header'=>"User-Agent: MaratonLocal/1.0\r\nAccept: image/avif,image/webp,image/png,image/jpeg\r\n"]]);
-    $bytes=@file_get_contents('https://image.tmdb.org'.$path,false,$context);
+    $bytes=@file_get_contents('https://image.tmdb.org'.$path,false,$context,0,10485761);
     if($bytes===false||strlen($bytes)>10485760)out(['error'=>'No se pudo cargar la imagen'],502);
     $info=@getimagesizefromstring($bytes);$mime=(string)($info['mime']??'');
     if(!in_array($mime,['image/jpeg','image/png','image/webp','image/avif'],true))out(['error'=>'Formato de imagen no válido'],502);
@@ -125,6 +132,18 @@ function loadNormalized(PDO $db,int $uid):?array {
 }
 
 $action=$_GET['action']??'data';
+if(!is_string($action))out(['error'=>'Ruta no válida'],400);
+if(!in_array($_SERVER['REQUEST_METHOD'],['GET','POST'],true))out(['error'=>'Método no permitido'],405);
+if($_SERVER['REQUEST_METHOD']==='POST'){
+  requireCsrf();
+  consumeActionLimit($db,'write-ip:'.hash('sha256',clientIp()),180,60);
+  if(!empty($_SESSION['user_id']))consumeActionLimit($db,'write-user:'.userId(),120,60);
+  if($action==='login'){
+    consumeActionLimit($db,'login-ip:'.hash('sha256',clientIp()),30,900);
+    consumeActionLimit($db,'login-global',300,900);
+  }
+  if($action==='register')consumeActionLimit($db,'register-global',30,3600);
+}
 if($action==='health')out(['ok'=>true]);
 if($action==='image'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdbImage((string)($_GET['path']??''));
 if($action==='status'){
@@ -139,7 +158,7 @@ if($action==='status'){
 }
 if($action==='register'&&$_SERVER['REQUEST_METHOD']==='POST'){
   requireCsrf();consumeActionLimit($db,'register:'.hash('sha256',clientIp()),5,3600);$existingUsers=(int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();if($existingUsers>0&&getenv('MARATON_ALLOW_REGISTRATION')!=='1')out(['error'=>'El registro de nuevas cuentas está cerrado'],403);$input=body();$name=trim((string)($input['name']??''));$username=trim((string)($input['username']??''));$email=mb_strtolower(trim((string)($input['email']??'')));$password=(string)($input['password']??'');
-  if(mb_strlen($name)<2||mb_strlen($name)>80||preg_match('/[<>\x00-\x1F\x7F]/u',$name)||!preg_match('/^[a-zA-Z0-9_.-]{3,30}$/',$username)||strlen($email)>254||!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($password)<8||strlen($password)>1024)out(['error'=>'Revisa el nombre, usuario, correo y contraseña'],422);
+  if(mb_strlen($name)<2||mb_strlen($name)>80||preg_match('/[<>\x00-\x1F\x7F]/u',$name)||!preg_match('/^[a-zA-Z0-9_.-]{3,30}$/',$username)||strlen($email)>254||!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($password)<8||strlen($password)>72)out(['error'=>'Revisa el nombre, usuario, correo y contraseña'],422);
   try{$query=$db->prepare('INSERT INTO users(name,username,password,created_at,email,auth_version) VALUES(?,?,?,?,?,1)');$query->execute([$name,$username,password_hash($password,PASSWORD_DEFAULT),gmdate('c'),$email]);}catch(PDOException){out(['error'=>'Ese usuario o correo ya está registrado'],409);}
   $_SESSION['user_id']=(int)$db->lastInsertId();$_SESSION['auth_version']=1;$now=gmdate('c');$query=$db->prepare('INSERT INTO user_profiles(user_id,display_name,bio,avatar_color,updated_at) VALUES(?, ?, "", "#ff2d74", ?)');$query->execute([$_SESSION['user_id'],$name,$now]);$query=$db->prepare('INSERT INTO user_settings(user_id,tmdb_secret,updated_at) VALUES(?,"",?)');$query->execute([$_SESSION['user_id'],$now]);session_regenerate_id(true);out(['ok'=>true,'user'=>['id'=>$_SESSION['user_id'],'name'=>$name,'username'=>$username,'email'=>$email],'csrfToken'=>csrfToken()]);
 }
@@ -152,7 +171,7 @@ if($action==='password_reset_request'&&$_SERVER['REQUEST_METHOD']==='POST'){
   requireCsrf();consumeActionLimit($db,'reset-ip:'.hash('sha256',clientIp()),5,3600);$input=body();$identifier=mb_strtolower(trim((string)($input['identifier']??'')));if($identifier===''||mb_strlen($identifier)>254)out(['error'=>'Introduce tu usuario o correo'],422);$query=$db->prepare('SELECT id,email FROM users WHERE username=? OR email=? LIMIT 1');$query->execute([$identifier,$identifier]);$user=$query->fetch(PDO::FETCH_ASSOC);if($user&&filter_var((string)$user['email'],FILTER_VALIDATE_EMAIL)&&smtpConfigured()){$targetKey='reset-user:'.hash('sha256',(string)$user['id']);$now=time();$limit=$db->prepare('SELECT attempts,window_started FROM action_attempts WHERE client_key=?');$limit->execute([$targetKey]);$row=$limit->fetch(PDO::FETCH_ASSOC);$allowed=!$row||$now-(int)$row['window_started']>=3600||(int)$row['attempts']<3;if($allowed){$attempt=$db->prepare('INSERT INTO action_attempts(client_key,attempts,window_started) VALUES(?,1,?) ON CONFLICT(client_key) DO UPDATE SET attempts=CASE WHEN ?-window_started>=3600 THEN 1 ELSE attempts+1 END,window_started=CASE WHEN ?-window_started>=3600 THEN ? ELSE window_started END');$attempt->execute([$targetKey,$now,$now,$now,$now]);$token=bin2hex(random_bytes(32));$hash=hash('sha256',$token);$db->beginTransaction();try{$delete=$db->prepare('DELETE FROM password_reset_tokens WHERE user_id=? OR expires_at<?');$delete->execute([(int)$user['id'],$now]);$insert=$db->prepare('INSERT INTO password_reset_tokens(user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?)');$insert->execute([(int)$user['id'],$hash,$now+1800,$now]);$db->commit();if(!sendResetMail((string)$user['email'],$token)){$delete=$db->prepare('DELETE FROM password_reset_tokens WHERE token_hash=?');$delete->execute([$hash]);}}catch(Throwable $error){if($db->inTransaction())$db->rollBack();error_log('Password reset token failed: '.$error->getMessage());}}}usleep(random_int(200000,400000));out(['ok'=>true,'message'=>'Si la cuenta existe y tiene correo, recibirás un enlace en unos minutos.']);
 }
 if($action==='password_reset_confirm'&&$_SERVER['REQUEST_METHOD']==='POST'){
-  requireCsrf();consumeActionLimit($db,'reset-confirm:'.hash('sha256',clientIp()),10,3600);$input=body();$token=(string)($input['token']??'');$password=(string)($input['password']??'');if(!preg_match('/^[a-f0-9]{64}$/',$token)||strlen($password)<8||strlen($password)>1024)out(['error'=>'El enlace no es válido o la contraseña es demasiado corta'],422);$hash=hash('sha256',$token);$query=$db->prepare('SELECT id,user_id,expires_at,used_at FROM password_reset_tokens WHERE token_hash=?');$query->execute([$hash]);$reset=$query->fetch(PDO::FETCH_ASSOC);if(!$reset||$reset['used_at']!==null||(int)$reset['expires_at']<time())out(['error'=>'El enlace ha caducado o ya se ha utilizado'],410);$now=time();$db->beginTransaction();try{$update=$db->prepare('UPDATE users SET password=?,auth_version=auth_version+1 WHERE id=?');$update->execute([password_hash($password,PASSWORD_DEFAULT),(int)$reset['user_id']]);$use=$db->prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=? AND used_at IS NULL');$use->execute([$now,(int)$reset['id']]);if($use->rowCount()!==1)throw new RuntimeException('Reset token already used');$delete=$db->prepare('DELETE FROM password_reset_tokens WHERE user_id=? AND id<>?');$delete->execute([(int)$reset['user_id'],(int)$reset['id']]);$db->commit();$_SESSION=[];session_regenerate_id(true);out(['ok'=>true,'message'=>'Contraseña actualizada. Ya puedes iniciar sesión.','csrfToken'=>csrfToken()]);}catch(Throwable $error){if($db->inTransaction())$db->rollBack();out(['error'=>'No se pudo cambiar la contraseña'],500);}
+  requireCsrf();consumeActionLimit($db,'reset-confirm:'.hash('sha256',clientIp()),10,3600);$input=body();$token=(string)($input['token']??'');$password=(string)($input['password']??'');if(!preg_match('/^[a-f0-9]{64}$/',$token)||strlen($password)<8||strlen($password)>72)out(['error'=>'El enlace no es válido o la contraseña es demasiado corta'],422);$hash=hash('sha256',$token);$query=$db->prepare('SELECT id,user_id,expires_at,used_at FROM password_reset_tokens WHERE token_hash=?');$query->execute([$hash]);$reset=$query->fetch(PDO::FETCH_ASSOC);if(!$reset||$reset['used_at']!==null||(int)$reset['expires_at']<time())out(['error'=>'El enlace ha caducado o ya se ha utilizado'],410);$now=time();$db->beginTransaction();try{$update=$db->prepare('UPDATE users SET password=?,auth_version=auth_version+1 WHERE id=?');$update->execute([password_hash($password,PASSWORD_DEFAULT),(int)$reset['user_id']]);$use=$db->prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=? AND used_at IS NULL');$use->execute([$now,(int)$reset['id']]);if($use->rowCount()!==1)throw new RuntimeException('Reset token already used');$delete=$db->prepare('DELETE FROM password_reset_tokens WHERE user_id=? AND id<>?');$delete->execute([(int)$reset['user_id'],(int)$reset['id']]);$db->commit();$_SESSION=[];session_regenerate_id(true);out(['ok'=>true,'message'=>'Contraseña actualizada. Ya puedes iniciar sesión.','csrfToken'=>csrfToken()]);}catch(Throwable $error){if($db->inTransaction())$db->rollBack();out(['error'=>'No se pudo cambiar la contraseña'],500);}
 }
 if($action==='logout'&&$_SERVER['REQUEST_METHOD']==='POST'){
   requireCsrf();$_SESSION=[];if(ini_get('session.use_cookies')){$params=session_get_cookie_params();setcookie(session_name(),'',time()-42000,$params['path'],$params['domain'],$params['secure'],$params['httponly']);}session_destroy();out(['ok'=>true]);

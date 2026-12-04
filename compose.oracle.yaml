@@ -12,6 +12,8 @@ services:
       MARATON_DATA_DIR: /var/lib/maraton
       MARATON_HTTPS: "1"
       MARATON_TRUST_PROXY: "1"
+      # Exact IP of the reverse proxy; leave empty to ignore forwarded headers.
+      MARATON_TRUSTED_PROXIES: ${MARATON_TRUSTED_PROXIES:-}
       MARATON_ALLOW_REGISTRATION: "1"
       MARATON_PUBLIC_URL: https://${MARATON_DOMAIN:?Define MARATON_DOMAIN in .env.oracle}
       MARATON_SMTP_HOST: ${MARATON_SMTP_HOST:-}

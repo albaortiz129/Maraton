@@ -17,7 +17,7 @@ RUN sed -i 's/\r$//' /usr/local/bin/maraton-entrypoint \
     && chmod +x /usr/local/bin/maraton-entrypoint
 
 WORKDIR /var/www/html
-COPY api.php app.js icon.svg index.html manifest.webmanifest styles.css sw.js ./
+COPY api.php security.php app.js icon.svg index.html manifest.webmanifest styles.css sw.js ./
 
 ENV MARATON_DATA_DIR=/var/lib/maraton \
     MARATON_HTTPS=0
