@@ -54,6 +54,10 @@ const { chromium } = require('playwright');
       dialog.showModal();
     });
     await check('dialog mobile');
+    await page.evaluate(() => { dialog.close(); state.profile.theme='dark'; render('profile'); });
+    const dark=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>innerWidth,theme:document.documentElement.dataset.theme,gradients:[...document.querySelectorAll('*')].filter(el=>el.getClientRects().length&&getComputedStyle(el).backgroundImage.includes('gradient')).length}));
+    assert.equal(dark.theme,'dark');assert.equal(dark.overflow,false);assert.equal(dark.gradients,0);
+    await page.screenshot({path:path.join(process.env.TEMP,'maraton-dark-profile.png'),fullPage:true});
     assert.deepEqual(errors, []);
     console.log('light_theme_tests=ok (login, home, profile, dialog; desktop/mobile)');
   } finally { await browser.close(); }
