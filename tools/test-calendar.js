@@ -1,0 +1,17 @@
+const fs=require('node:fs');
+const vm=require('node:vm');
+const assert=require('node:assert/strict');
+const source=fs.readFileSync(require('node:path').join(__dirname,'../app.js'),'utf8');
+const names=['mediaType','hasContinuousNumbering','episodeNumbersForSeason','calendarToday','nextAvailableEpisode'];
+const definitions=names.map(name=>source.match(new RegExp(`^(?:function ${name}|const ${name}=).*$`,'m'))[0]).join('\n');
+const context={state:{watchedEpisodes:{1:['1-1']}}};vm.createContext(context);vm.runInContext(definitions,context);
+const show={id:1,contentType:'tv',seasonMeta:[{number:1,count:4}],episodeDates:{'1-1':'2026-12-01','1-2':'2026-12-04','1-3':'2026-12-07','1-4':null},nextEpisode:{season:1,episode:3,date:'2026-12-07'}};
+assert.equal(context.nextAvailableEpisode(show,'2026-12-05').episode,2);
+context.state.watchedEpisodes[1].push('1-2');
+assert.equal(context.nextAvailableEpisode(show,'2026-12-05'),null);
+assert.equal(context.nextAvailableEpisode(show,'2026-12-07').episode,3);
+context.state.watchedEpisodes[1].push('1-3');
+assert.equal(context.nextAvailableEpisode(show,'2026-12-08'),null);
+assert.equal(context.nextAvailableEpisode({...show,episodeDates:{}},'2026-12-08'),null);
+assert.equal(context.nextAvailableEpisode({...show,contentType:'movie'},'2026-12-08'),null);
+console.log('Calendar OK: aired pending, future, today, undated and watched episodes');
