@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__.'/security.php';
 require_once __DIR__.'/avatar.php';
+require_once __DIR__.'/tmdb.php';
 ini_set('display_errors','0');
 ini_set('log_errors','1');
 umask(0077);
@@ -120,7 +121,8 @@ function saveNormalized(PDO $db,int $uid,array $input):string {
     $track=$db->prepare('INSERT INTO show_tracking(user_id,show_id,status,is_tracking,in_watchlist,rating,progress_count,updated_at) VALUES(?,?,?,?,?,?,?,?)');foreach(array_keys($ids) as $id){$status=(string)($state['showStatus'][$id]??'watching');if(!in_array($status,['watching','completed','paused','dropped'],true))$status='watching';$rating=isset($state['ratings'][$id])?(int)$state['ratings'][$id]:null;if($rating!==null&&($rating<1||$rating>10))$rating=null;$isTracking=array_key_exists($id,$state['watching'])?1:0;$progress=is_array($state['watching'][$id]??null)?count($state['watching'][$id]):(int)($state['watching'][$id]??0);$track->execute([$uid,$id,$status,$isTracking,in_array($id,$state['watchlist']??[],true)?1:0,$rating,max(0,$progress),$now]);}
     $episodeInsert=$db->prepare('INSERT INTO watched_episodes(user_id,show_id,season,episode,watched_at) VALUES(?,?,?,?,?)');foreach($state['watchedEpisodes']??[] as $id=>$keys){if(!is_array($keys))continue;foreach($keys as $key){if(preg_match('/^(\d+)-(\d+)$/',(string)$key,$m))$episodeInsert->execute([$uid,(int)$id,(int)$m[1],(int)$m[2],$now]);}}
     $historyInsert=$db->prepare('INSERT INTO watch_history(user_id,show_id,title,episode_label,watched_at) VALUES(?,?,?,?,?)');foreach(array_slice(is_array($state['history']??null)?$state['history']:[],0,200) as $item){if(is_array($item))$historyInsert->execute([$uid,(int)($item['showId']??0),mb_substr((string)($item['title']??''),0,200),mb_substr((string)($item['episode']??''),0,80),(string)($item['at']??$now)]);}
-    $token=(string)($input['tmdbToken']??'');$q=$db->prepare('INSERT INTO user_settings(user_id,tmdb_secret,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET tmdb_secret=excluded.tmdb_secret,updated_at=excluded.updated_at');$q->execute([$uid,encryptToken($token),$now]);
+    // Preserve stored legacy credentials when saving library data.
+    if(!empty($input['tmdbToken'])&&$input['tmdbToken']!=='server'){$q=$db->prepare('INSERT INTO user_settings(user_id,tmdb_secret,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET tmdb_secret=excluded.tmdb_secret,updated_at=excluded.updated_at');$q->execute([$uid,encryptToken((string)$input['tmdbToken']),$now]);}
     $db->commit();return $now;
   }catch(Throwable $error){if($db->inTransaction())$db->rollBack();throw $error;}
 }
@@ -129,7 +131,7 @@ function loadNormalized(PDO $db,int $uid):?array {
   $q=$db->prepare('SELECT * FROM show_tracking WHERE user_id=?');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row){$id=(string)$row['show_id'];if((int)$row['is_tracking']){$state['watching'][$id]=(int)$row['progress_count'];$state['showStatus'][$id]=$row['status'];}if((int)$row['in_watchlist'])$state['watchlist'][]=(int)$row['show_id'];if($row['rating']!==null)$state['ratings'][$id]=(int)$row['rating'];}
   $q=$db->prepare('SELECT show_id,season,episode FROM watched_episodes WHERE user_id=? ORDER BY season,episode');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row)$state['watchedEpisodes'][(string)$row['show_id']][]=$row['season'].'-'.$row['episode'];
   $q=$db->prepare('SELECT show_id,title,episode_label,watched_at FROM watch_history WHERE user_id=? ORDER BY id DESC LIMIT 200');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row)$state['history'][]=['showId'=>(int)$row['show_id'],'title'=>$row['title'],'episode'=>$row['episode_label'],'at'=>$row['watched_at']];
-  $catalog=[];$q=$db->prepare('SELECT payload FROM saved_shows WHERE user_id=?');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_COLUMN) as $payload){$show=json_decode($payload,true);if(is_array($show))$catalog[]=$show;}$q=$db->prepare('SELECT tmdb_secret,updated_at FROM user_settings WHERE user_id=?');$q->execute([$uid]);$settings=$q->fetch(PDO::FETCH_ASSOC)?:['tmdb_secret'=>'','updated_at'=>$profile['updated_at']];return ['exists'=>true,'state'=>$state,'catalog'=>$catalog,'tmdbToken'=>decryptToken((string)$settings['tmdb_secret']),'savedAt'=>$settings['updated_at']];
+  $catalog=[];$q=$db->prepare('SELECT payload FROM saved_shows WHERE user_id=?');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_COLUMN) as $payload){$show=json_decode($payload,true);if(is_array($show))$catalog[]=$show;}$q=$db->prepare('SELECT tmdb_secret,updated_at FROM user_settings WHERE user_id=?');$q->execute([$uid]);$settings=$q->fetch(PDO::FETCH_ASSOC)?:['tmdb_secret'=>'','updated_at'=>$profile['updated_at']];return ['exists'=>true,'state'=>$state,'catalog'=>$catalog,'tmdbAvailable'=>trim((string)getenv('MARATON_TMDB_TOKEN'))!==''||$settings['tmdb_secret']!=='','savedAt'=>$settings['updated_at']];
 }
 
 $action=$_GET['action']??'data';
@@ -146,6 +148,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
   if($action==='register')consumeActionLimit($db,'register-global',30,3600);
 }
 avatarRoute($db,$action);
+if($action==='tmdb'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdb($db);
 if($action==='health')out(['ok'=>true]);
 if($action==='image'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdbImage((string)($_GET['path']??''));
 if($action==='status'){
