@@ -39,5 +39,12 @@ function atomicActionLimit(PDO $db,string $key,int $limit,int $window):void {
     $q=$db->prepare('DELETE FROM action_attempts WHERE window_started<?');$q->execute([$now-86400]);
     $q=$db->prepare('INSERT INTO action_attempts(client_key,attempts,window_started) VALUES(?,1,?) ON CONFLICT(client_key) DO UPDATE SET attempts=CASE WHEN window_started<=? THEN 1 ELSE attempts+1 END,window_started=CASE WHEN window_started<=? THEN excluded.window_started ELSE window_started END WHERE window_started<=? OR attempts<?');
     $q->execute([$key,$now,$now-$window,$now-$window,$now-$window,$limit]);
-    if($q->rowCount()===0){header('Retry-After: '.$window);out(['error'=>'Demasiadas solicitudes. Inténtalo más tarde'],429);}
+    if($q->rowCount()===0){
+        $read=$db->prepare('SELECT window_started FROM action_attempts WHERE client_key=?');
+        $read->execute([$key]);
+        $seconds=max(1,(int)$read->fetchColumn()+$window-time());
+        header('Retry-After: '.$seconds);
+        $wait=$seconds>=60?intdiv($seconds,60).' min '.($seconds%60).' s':$seconds.' s';
+        out(['error'=>'Demasiadas solicitudes. Vuelve a intentarlo en '.$wait.'.','retryAfter'=>$seconds],429);
+    }
 }
