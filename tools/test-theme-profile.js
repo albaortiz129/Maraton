@@ -25,6 +25,19 @@ const { chromium } = require('playwright');
       return (await response.json()).csrfToken;
     }
     const token=await register(first,'ThemeOne');await register(second,'ThemeTwo');
+    const registration=await browser.newContext();
+    const endpoint='http://127.0.0.1:4297/api.php?action=';
+    const csrf=(await(await registration.request.get(endpoint+'status')).json()).csrfToken;
+    const attempt=name=>registration.request.post(endpoint+'register',{headers:{'X-CSRF-Token':csrf},data:{name,username:'ThemeOne',email:'duplicate@example.com',password:'TestPassword123!'}});
+    for(let i=0;i<12;i++)assert.equal((await attempt('X')).status(),422);
+    // Two accounts already registered on localhost. Eight valid duplicates still fit.
+    for(let i=0;i<8;i++)assert.equal((await attempt('Duplicate')).status(),409);
+    const blocked=await attempt('Duplicate');
+    assert.equal(blocked.status(),429);
+    const retry=Number(blocked.headers()['retry-after']);
+    assert.ok(retry>0&&retry<=900);
+    assert.equal((await blocked.json()).retryAfter,retry);
+    await registration.close();
     const page=await first.newPage();
     await page.goto('http://127.0.0.1:4297/');
     await page.locator('#authScreen').waitFor({state:'hidden'});
