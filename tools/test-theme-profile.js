@@ -30,13 +30,17 @@ const { chromium } = require('playwright');
     const csrf=(await(await registration.request.get(endpoint+'status')).json()).csrfToken;
     const attempt=name=>registration.request.post(endpoint+'register',{headers:{'X-CSRF-Token':csrf},data:{name,username:'ThemeOne',email:'duplicate@example.com',password:'TestPassword123!'}});
     for(let i=0;i<12;i++)assert.equal((await attempt('X')).status(),422);
-    // Two accounts already registered on localhost. Eight valid duplicates still fit.
-    for(let i=0;i<8;i++)assert.equal((await attempt('Duplicate')).status(),409);
+    // The two previous registrations share our IP, not our session.
+    for(let i=0;i<10;i++)assert.equal((await attempt('Duplicate')).status(),409);
     const blocked=await attempt('Duplicate');
     assert.equal(blocked.status(),429);
     const retry=Number(blocked.headers()['retry-after']);
     assert.ok(retry>0&&retry<=900);
     assert.equal((await blocked.json()).retryAfter,retry);
+    const neighbor=await browser.newContext({serviceWorkers:'block'});
+    await register(neighbor,'SameProxy');
+    assert.equal((await attempt('Duplicate')).status(),429);
+    await neighbor.close();
     await registration.close();
     const page=await first.newPage();
     await page.goto('http://127.0.0.1:4297/');

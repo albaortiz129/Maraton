@@ -167,7 +167,10 @@ if($action==='register'&&$_SERVER['REQUEST_METHOD']==='POST'){
   foreach(['name','username','email','password'] as $field)if(!is_string($input[$field]??null))out(['error'=>'Revisa los campos del registro'],422);
   if(str_contains($password,chr(0)))out(['error'=>'Contraseña no válida'],422);
   if(mb_strlen($name)<2||mb_strlen($name)>80||preg_match('/[<>\x00-\x1F\x7F]/u',$name)||!preg_match('/^[a-zA-Z0-9_.-]{3,30}$/',$username)||strlen($email)>254||!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($password)<8||strlen($password)>72)out(['error'=>'Revisa el nombre, usuario, correo y contraseña'],422);
-  consumeActionLimit($db,'register:'.hash('sha256',clientIp()),10,900);
+  // Separate browsers behind the same reverse proxy. Keep this key across
+  // session ID rotations; the independent global and write limits still apply.
+  $_SESSION['registration_bucket']??=bin2hex(random_bytes(16));
+  consumeActionLimit($db,'register-session:'.$_SESSION['registration_bucket'],10,900);
   consumeActionLimit($db,'register-global',30,3600);
   try{$query=$db->prepare('INSERT INTO users(name,username,password,created_at,email,auth_version) VALUES(?,?,?,?,?,1)');$query->execute([$name,$username,password_hash($password,PASSWORD_DEFAULT),gmdate('c'),$email]);}catch(PDOException){out(['error'=>'Ese usuario o correo ya está registrado'],409);}
   $_SESSION['user_id']=(int)$db->lastInsertId();$_SESSION['auth_version']=1;$now=gmdate('c');$query=$db->prepare('INSERT INTO user_profiles(user_id,display_name,bio,avatar_color,updated_at) VALUES(?, ?, "", "#ff2d74", ?)');$query->execute([$_SESSION['user_id'],$name,$now]);$query=$db->prepare('INSERT INTO user_settings(user_id,tmdb_secret,updated_at) VALUES(?,"",?)');$query->execute([$_SESSION['user_id'],$now]);session_regenerate_id(true);out(['ok'=>true,'user'=>['id'=>$_SESSION['user_id'],'name'=>$name,'username'=>$username,'email'=>$email],'csrfToken'=>csrfToken()]);
