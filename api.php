@@ -45,6 +45,7 @@ header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
 $db=new PDO('sqlite:'.$dir.DIRECTORY_SEPARATOR.'maraton.sqlite');
 $db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
 $db->exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON');
+$db->exec('CREATE TABLE IF NOT EXISTS retired_account_ids(id INTEGER PRIMARY KEY)');
 $db->exec('CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL, created_at TEXT NOT NULL)');
 $db->exec('CREATE TABLE IF NOT EXISTS user_data(user_id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)');
 $db->exec('CREATE TABLE IF NOT EXISTS login_attempts(client_key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, window_started INTEGER NOT NULL)');
@@ -187,7 +188,8 @@ if($action==='register'&&$_SERVER['REQUEST_METHOD']==='POST'){
   $hash=password_hash($password,PASSWORD_DEFAULT);
   $db->beginTransaction();
   try{
-    $query=$db->prepare('INSERT INTO users(name,username,password,created_at,email,auth_version) VALUES(?,?,?,?,?,1)');
+    // Never reassign a deleted account's sessions, local backup key or admin ID.
+    $query=$db->prepare('INSERT INTO users(id,name,username,password,created_at,email,auth_version) VALUES((SELECT MAX(COALESCE((SELECT MAX(id) FROM users),0),COALESCE((SELECT MAX(id) FROM retired_account_ids),0))+1),?,?,?,?,?,1)');
     $query->execute([$name,$username,$hash,gmdate('c'),$email]);
     $newId=(int)$db->lastInsertId();$now=gmdate('c');
     $db->prepare('INSERT INTO user_profiles(user_id,display_name,bio,avatar_color,updated_at) VALUES(?, ?, "", "#ff2d74", ?)')->execute([$newId,$name,$now]);
@@ -214,7 +216,25 @@ if($action==='password_reset_request'&&$_SERVER['REQUEST_METHOD']==='POST'){
 if($action==='password_reset_confirm'&&$_SERVER['REQUEST_METHOD']==='POST'){
   requireCsrf();consumeActionLimit($db,'reset-confirm:'.hash('sha256',clientIp()),10,3600);$input=body();$token=(string)($input['token']??'');$password=(string)($input['password']??'');if(!preg_match('/^[a-f0-9]{64}$/',$token)||strlen($password)<8||strlen($password)>72)out(['error'=>'El enlace no es válido o la contraseña es demasiado corta'],422);$hash=hash('sha256',$token);$query=$db->prepare('SELECT id,user_id,expires_at,used_at FROM password_reset_tokens WHERE token_hash=?');$query->execute([$hash]);$reset=$query->fetch(PDO::FETCH_ASSOC);if(!$reset||$reset['used_at']!==null||(int)$reset['expires_at']<time())out(['error'=>'El enlace ha caducado o ya se ha utilizado'],410);$now=time();$db->beginTransaction();try{$update=$db->prepare('UPDATE users SET password=?,auth_version=auth_version+1 WHERE id=?');$update->execute([password_hash($password,PASSWORD_DEFAULT),(int)$reset['user_id']]);$use=$db->prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=? AND used_at IS NULL');$use->execute([$now,(int)$reset['id']]);if($use->rowCount()!==1)throw new RuntimeException('Reset token already used');$delete=$db->prepare('DELETE FROM password_reset_tokens WHERE user_id=? AND id<>?');$delete->execute([(int)$reset['user_id'],(int)$reset['id']]);$db->commit();$_SESSION=[];session_regenerate_id(true);out(['ok'=>true,'message'=>'Contraseña actualizada. Ya puedes iniciar sesión.','csrfToken'=>csrfToken()]);}catch(Throwable $error){if($db->inTransaction())$db->rollBack();out(['error'=>'No se pudo cambiar la contraseña'],500);}
 }
-if($action==='logout'&&$_SERVER['REQUEST_METHOD']==='POST'){
+if($action==='delete_account'&&$_SERVER['REQUEST_METHOD']==='POST'){
+  requireCsrf();$uid=userId();consumeActionLimit($db,'delete-account:'.$uid,5,3600);
+  $input=body();
+  if(($input['confirmation']??null)!=='ELIMINAR'||!is_string($input['password']??null)||strlen($input['password'])>1024)out(['error'=>'Confirma la eliminación con tu contraseña y la palabra ELIMINAR.'],422);
+  $q=$db->prepare('SELECT password FROM users WHERE id=?');$q->execute([$uid]);$hash=$q->fetchColumn();$q->closeCursor();
+  if(!$hash||!password_verify($input['password'],$hash))out(['error'=>'La contraseña actual no es correcta.'],422);
+  try{
+    $db->beginTransaction();
+    $db->prepare('INSERT INTO retired_account_ids(id) VALUES(?)')->execute([$uid]);
+    $delete=$db->prepare('DELETE FROM users WHERE id=? AND password=? AND auth_version=?');
+    $delete->execute([$uid,$hash,$_SESSION['auth_version']]);
+    if($delete->rowCount()!==1)throw new RuntimeException('Account changed');
+    $db->commit();
+  }catch(Throwable $e){
+    if($db->inTransaction())$db->rollBack();
+    out(['error'=>'No se pudo eliminar la cuenta. Vuelve a iniciar sesión.'],409);
+  }
+}
+if(in_array($action,['logout','delete_account'],true)&&$_SERVER['REQUEST_METHOD']==='POST'){
   requireCsrf();$_SESSION=[];if(ini_get('session.use_cookies')){$params=session_get_cookie_params();setcookie(session_name(),'',time()-42000,$params['path'],$params['domain'],$params['secure'],$params['httponly']);}session_destroy();out(['ok'=>true]);
 }
 if($action==='track'&&$_SERVER['REQUEST_METHOD']==='POST'){

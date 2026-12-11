@@ -218,6 +218,33 @@ function renderProfileEditor(){
  app.querySelector('.profile-editor').insertAdjacentHTML('beforeend','<div class="actions"><button type="button" class="btn secondary" data-action="logout">Cerrar sesión</button></div>');
  app.querySelector('.profile-editor').insertAdjacentHTML('afterbegin',avatarEditor());
  profileExtras();
+ app.querySelector('.profile-editor').insertAdjacentHTML('beforeend',`
+  <details class="settings-card">
+   <summary class="danger-action">Eliminar mi cuenta</summary>
+   <form id="deleteAccountForm" class="profile-form">
+    <p>¿Seguro que quieres eliminar la cuenta <strong>@${esc(currentUser.username)}</strong>? Se borrarán tu perfil, foto, biblioteca, progreso, historial y valoraciones. Se cerrarán todas tus sesiones. <strong>No podrás deshacerlo.</strong></p>
+    ${currentUser.isAdmin?'<p>También perderás el acceso a Administración. Otra cuenta no heredará tus permisos.</p>':''}
+    <small>Las copias de seguridad anteriores pueden conservar datos hasta que caduquen.</small>
+    <label>Contraseña actual<input type="password" name="password" autocomplete="current-password" required></label>
+    <label>Escribe ELIMINAR para confirmar<input name="confirmation" pattern="ELIMINAR" autocomplete="off" required></label>
+    <p role="alert"></p>
+    <div class="actions"><button type="reset" class="btn secondary">Cancelar</button><button type="submit" class="btn">Eliminar mi cuenta definitivamente</button></div>
+   </form>
+  </details>`);
+ const deletion=app.querySelector('#deleteAccountForm');
+ deletion.onreset=()=>{deletion.closest('details').open=false;deletion.querySelector('[role=alert]').textContent=''};
+ deletion.onsubmit=async event=>{
+   event.preventDefault();
+   if(!confirm('¿Eliminar definitivamente tu cuenta y todos tus datos de Maratón?'))return;
+   const payload=Object.fromEntries(new FormData(deletion));
+   deletion.querySelectorAll('button').forEach(button=>button.disabled=true);
+   try{
+     const response=await apiFetch('./api.php?action=delete_account',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+     const result=await response.json();
+     if(!response.ok||!result.ok)throw new Error(result.error||'No se pudo eliminar la cuenta.');
+     try{localStorage.removeItem(backupKey())}finally{location.reload()}
+   }catch(error){deletion.querySelector('[role=alert]').textContent=error.message;deletion.querySelectorAll('button').forEach(button=>button.disabled=false)}
+ };
  document.querySelectorAll('.bottom-nav button').forEach(button=>button.classList.toggle('active',button.dataset.view==='profile'));
  updateChrome();
 }
