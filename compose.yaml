@@ -11,6 +11,7 @@ services:
       MARATON_DATA_DIR: /var/lib/maraton
       MARATON_HTTPS: "0"
       MARATON_TMDB_TOKEN: ${MARATON_TMDB_TOKEN:-}
+      MARATON_ADMIN_USER_ID: ${MARATON_ADMIN_USER_ID:-}
       MARATON_ALLOW_REGISTRATION: "1"
     volumes:
       - ./data:/var/lib/maraton

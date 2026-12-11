@@ -12,6 +12,7 @@ services:
       MARATON_DATA_DIR: /var/lib/maraton
       MARATON_HTTPS: "1"
       MARATON_TMDB_TOKEN: ${MARATON_TMDB_TOKEN:-}
+      MARATON_ADMIN_USER_ID: ${MARATON_ADMIN_USER_ID:-}
       MARATON_TRUST_PROXY: "1"
       # Exact IP of the reverse proxy; leave empty to ignore forwarded headers.
       MARATON_TRUSTED_PROXIES: ${MARATON_TRUSTED_PROXIES:-}

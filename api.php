@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__.'/security.php';
 require_once __DIR__.'/avatar.php';
 require_once __DIR__.'/tmdb.php';
+require_once __DIR__.'/admin.php';
 ini_set('display_errors','0');
 ini_set('log_errors','1');
 umask(0077);
@@ -68,7 +69,7 @@ function out(array $value,int $code=200):never { http_response_code($code);echo 
 function body():array { if((int)($_SERVER['CONTENT_LENGTH']??0)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$raw=file_get_contents('php://input',false,null,0,2097153)?:'{}';if(strlen($raw)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$value=json_decode($raw,true);if(!is_array($value))out(['error'=>'JSON no válido'],400);if(!empty($_SESSION['user_id']))enforceWriteBudget($GLOBALS['db'],userId(),$value);return $value; }
 function clientIp():string { return safeClientIp(); }
 function userId():int { global $db;if(empty($_SESSION['user_id']))out(['error'=>'Debes iniciar sesión'],401);$uid=(int)$_SESSION['user_id'];$query=$db->prepare('SELECT auth_version FROM users WHERE id=?');$query->execute([$uid]);$version=$query->fetchColumn();if($version===false)out(['error'=>'Debes iniciar sesión'],401);if(!isset($_SESSION['auth_version']))$_SESSION['auth_version']=(int)$version;if((int)$_SESSION['auth_version']!==(int)$version){$_SESSION=[];session_destroy();out(['error'=>'Tu sesión ha caducado'],401);}return $uid; }
-function cleanUser(array $user):array { return ['id'=>(int)$user['id'],'name'=>$user['name'],'username'=>$user['username'],'email'=>(string)($user['email']??'')]; }
+function cleanUser(array $user):array { return ['id'=>(int)$user['id'],'name'=>$user['name'],'username'=>$user['username'],'email'=>(string)($user['email']??''),'isAdmin'=>isAccountAdmin((int)$user['id'])]; }
 function csrfToken():string { if(empty($_SESSION['csrf']))$_SESSION['csrf']=bin2hex(random_bytes(32));return $_SESSION['csrf']; }
 function requireCsrf():void { $given=(string)($_SERVER['HTTP_X_CSRF_TOKEN']??'');if($given===''||!hash_equals(csrfToken(),$given))out(['error'=>'Solicitud no autorizada'],403); }
 function consumeActionLimit(PDO $db,string $key,int $limit,int $window):void { atomicActionLimit($db,$key,$limit,$window); }
@@ -148,6 +149,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
   if($action==='register')consumeActionLimit($db,'register-global',30,3600);
 }
 avatarRoute($db,$action);
+if($action==='admin_accounts')serveAdminAccounts($db);
 if($action==='tmdb'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdb($db);
 if($action==='health')out(['ok'=>true]);
 if($action==='image'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdbImage((string)($_GET['path']??''));
