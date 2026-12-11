@@ -13,18 +13,28 @@ function serveAdminAccounts(PDO $db):never {
     if(!isAccountAdmin($uid))out(['error'=>'Acceso reservado a administración'],403);
     if($_SERVER['REQUEST_METHOD']!=='GET')out(['error'=>'Método no permitido'],405);
     requireCsrf();consumeActionLimit($db,'admin-accounts:'.$uid,30,60);
+    $search=mb_substr(trim((string)($_GET['q']??'')),0,100);
+    $recent=($_GET['recent']??'')==='1';
+    $where=' WHERE 1=1';$params=[];
+    if($search!==''){$where.=' AND (instr(lower(username),lower(?))>0 OR instr(lower(name),lower(?))>0 OR instr(lower(COALESCE(email,\'\')),lower(?))>0)';$params=[$search,$search,$search];}
+    if($recent){$where.=' AND created_at>=?';$params[]=gmdate('c',time()-30*86400);}
+    $order=($_GET['sort']??'')==='oldest'?'ASC':'DESC';
     if(($_GET['format']??'')==='csv'){
         header('Content-Type: text/csv; charset=utf-8');
         header('Content-Disposition: attachment; filename="maraton-cuentas.csv"');
         $stream=fopen('php://output','wb');fwrite($stream,"\xEF\xBB\xBF");
         fputcsv($stream,['ID','Nombre','Usuario','Correo','Fecha de registro'],';','"','');
-        $q=$db->query('SELECT id,name,username,COALESCE(email,\'\') AS email,created_at FROM users ORDER BY id');
+        $q=$db->prepare('SELECT id,name,username,COALESCE(email,\'\') AS email,created_at FROM users'.$where.' ORDER BY id '.$order);$q->execute($params);
         while($row=$q->fetch(PDO::FETCH_NUM))fputcsv($stream,array_map(fn($cell)=>csvSafeCell((string)$cell),$row),';','"','');
         fclose($stream);exit;
     }
     $page=max(1,min(100000,(int)($_GET['page']??1)));$limit=50;
-    $total=(int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
-    $q=$db->prepare('SELECT id,name,username,COALESCE(email,\'\') AS email,created_at FROM users ORDER BY id LIMIT ? OFFSET ?');
-    $q->bindValue(1,$limit,PDO::PARAM_INT);$q->bindValue(2,($page-1)*$limit,PDO::PARAM_INT);$q->execute();
-    out(['users'=>$q->fetchAll(PDO::FETCH_ASSOC),'total'=>$total,'page'=>$page,'pages'=>max(1,(int)ceil($total/$limit))]);
+    $count=$db->prepare('SELECT COUNT(*) FROM users'.$where);$count->execute($params);$total=(int)$count->fetchColumn();
+    $summary=$db->query("SELECT COUNT(*) AS accounts,SUM(CASE WHEN email IS NOT NULL AND email<>'' THEN 1 ELSE 0 END) AS withEmail FROM users")->fetch(PDO::FETCH_ASSOC);
+    $new=$db->prepare('SELECT COUNT(*) FROM users WHERE created_at>=?');$new->execute([gmdate('c',time()-30*86400)]);$summary['last30Days']=(int)$new->fetchColumn();
+    $pages=max(1,(int)ceil($total/$limit));$page=min($page,$pages);
+    $q=$db->prepare('SELECT id,name,username,COALESCE(email,\'\') AS email,created_at FROM users'.$where.' ORDER BY id '.$order.' LIMIT ? OFFSET ?');
+    foreach($params as $i=>$value)$q->bindValue($i+1,$value);
+    $q->bindValue(count($params)+1,$limit,PDO::PARAM_INT);$q->bindValue(count($params)+2,($page-1)*$limit,PDO::PARAM_INT);$q->execute();
+    out(['users'=>$q->fetchAll(PDO::FETCH_ASSOC),'summary'=>$summary,'total'=>$total,'page'=>$page,'pages'=>$pages]);
 }
