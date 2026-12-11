@@ -32,6 +32,10 @@ function serveAdminAccounts(PDO $db):never {
     $count=$db->prepare('SELECT COUNT(*) FROM users'.$where);$count->execute($params);$total=(int)$count->fetchColumn();
     $summary=$db->query("SELECT COUNT(*) AS accounts,SUM(CASE WHEN email IS NOT NULL AND email<>'' THEN 1 ELSE 0 END) AS withEmail FROM users")->fetch(PDO::FETCH_ASSOC);
     $new=$db->prepare('SELECT COUNT(*) FROM users WHERE created_at>=?');$new->execute([gmdate('c',time()-30*86400)]);$summary['last30Days']=(int)$new->fetchColumn();
+    $summary['blockedSessions']=0;
+    $blocks=$db->query("SELECT attempts,window_started FROM action_attempts WHERE client_key GLOB 'signup-fail:*' AND window_started>strftime('%s','now')-900");
+    foreach($blocks as $block)if((int)$block['window_started']+registrationDelay((int)$block['attempts'])>time())$summary['blockedSessions']++;
+    $summary['burstSeconds']=max(0,(int)$db->query("SELECT window_started FROM action_attempts WHERE client_key='signup-burst' AND attempts>=30")->fetchColumn()+60-time());
     $pages=max(1,(int)ceil($total/$limit));$page=min($page,$pages);
     $q=$db->prepare('SELECT id,name,username,COALESCE(email,\'\') AS email,created_at FROM users'.$where.' ORDER BY id '.$order.' LIMIT ? OFFSET ?');
     foreach($params as $i=>$value)$q->bindValue($i+1,$value);

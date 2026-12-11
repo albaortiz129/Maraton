@@ -8,7 +8,7 @@ const { chromium } = require('playwright');
 (async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maraton-theme-'));
   const server = spawn('C:\\xampp\\php\\php.exe', ['-S', '127.0.0.1:4297', '-t', path.join(__dirname, '..')], {
-    env: { ...process.env, MARATON_DATA_DIR: directory, MARATON_HTTPS: '0', MARATON_ALLOW_REGISTRATION: '1' }, stdio: 'ignore'
+    env: { ...process.env, MARATON_ADMIN_USER_ID:'1', MARATON_DATA_DIR: directory, MARATON_HTTPS: '0', MARATON_ALLOW_REGISTRATION: '1' }, stdio: 'ignore'
   });
   let browser;
   try {
@@ -31,15 +31,21 @@ const { chromium } = require('playwright');
     const attempt=name=>registration.request.post(endpoint+'register',{headers:{'X-CSRF-Token':csrf},data:{name,username:'ThemeOne',email:'duplicate@example.com',password:'TestPassword123!'}});
     for(let i=0;i<12;i++)assert.equal((await attempt('X')).status(),422);
     // The two previous registrations share our IP, not our session.
-    for(let i=0;i<10;i++)assert.equal((await attempt('Duplicate')).status(),409);
+    for(let i=0;i<3;i++)assert.equal((await attempt('Duplicate')).status(),409);
     const blocked=await attempt('Duplicate');
     assert.equal(blocked.status(),429);
     const retry=Number(blocked.headers()['retry-after']);
-    assert.ok(retry>0&&retry<=900);
+    assert.ok(retry>0&&retry<=10);
     assert.equal((await blocked.json()).retryAfter,retry);
     const neighbor=await browser.newContext({serviceWorkers:'block'});
-    await register(neighbor,'SameProxy');
+    const neighborToken=await register(neighbor,'SameProxy');
     assert.equal((await attempt('Duplicate')).status(),429);
+    const unlock=(ctx,key)=>ctx.request.post(endpoint+'unlock_registration',{headers:{'X-CSRF-Token':key}});
+    assert.equal((await unlock(neighbor,neighborToken)).status(),403);
+    const report=await first.request.get(endpoint+'admin_accounts',{headers:{'X-CSRF-Token':token}});
+    assert.equal((await report.json()).summary.blockedSessions,1);
+    assert.equal((await unlock(first,token)).status(),200);
+    assert.equal((await attempt('Duplicate')).status(),409);
     await neighbor.close();
     await registration.close();
     const page=await first.newPage();

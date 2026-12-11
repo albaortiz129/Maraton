@@ -25,6 +25,10 @@ function enforceWriteBudget(PDO $db, int $uid, array $input): void {
     if((int)$q->fetchColumn()>=500000&&($action==='episodes_bulk'||($action==='episode'&&!empty($input['watched']))))out(['error'=>'Límite de episodios alcanzado; tus datos se conservan'],413);
 }
 
+function registrationDelay(int $failures):int {
+    return match(true){$failures>=10=>900,$failures>=7=>120,$failures>=5=>30,$failures>=3=>10,default=>0};
+}
+
 function safeClientIp(): string {
     $remote=(string)($_SERVER['REMOTE_ADDR']??'local');
     $trusted=array_filter(array_map('trim',explode(',',(string)getenv('MARATON_TRUSTED_PROXIES'))));

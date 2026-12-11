@@ -149,6 +149,12 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
 }
 avatarRoute($db,$action);
 if($action==='admin_accounts')serveAdminAccounts($db);
+if($action==='unlock_registration'&&$_SERVER['REQUEST_METHOD']==='POST'){
+  if(!isAccountAdmin(userId()))out(['error'=>'Acceso reservado a administración'],403);
+  requireCsrf();consumeActionLimit($db,'admin-unlock:'.userId(),5,3600);
+  $db->exec("DELETE FROM action_attempts WHERE client_key='signup-burst' OR client_key GLOB 'signup-fail:*'");
+  out(['ok'=>true]);
+}
 if($action==='tmdb'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdb($db);
 if($action==='health')out(['ok'=>true]);
 if($action==='image'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdbImage((string)($_GET['path']??''));
@@ -167,13 +173,35 @@ if($action==='register'&&$_SERVER['REQUEST_METHOD']==='POST'){
   foreach(['name','username','email','password'] as $field)if(!is_string($input[$field]??null))out(['error'=>'Revisa los campos del registro'],422);
   if(str_contains($password,chr(0)))out(['error'=>'Contraseña no válida'],422);
   if(mb_strlen($name)<2||mb_strlen($name)>80||preg_match('/[<>\x00-\x1F\x7F]/u',$name)||!preg_match('/^[a-zA-Z0-9_.-]{3,30}$/',$username)||strlen($email)>254||!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($password)<8||strlen($password)>72)out(['error'=>'Revisa el nombre, usuario, correo y contraseña'],422);
-  // Separate browsers behind the same reverse proxy. Keep this key across
-  // session ID rotations; the independent global and write limits still apply.
+  if(($input['contactWebsite']??'')!=='')out(['error'=>'No se pudo validar el formulario'],422);
   $_SESSION['registration_bucket']??=bin2hex(random_bytes(16));
-  consumeActionLimit($db,'register-session:'.$_SESSION['registration_bucket'],10,900);
-  consumeActionLimit($db,'register-global',30,3600);
-  try{$query=$db->prepare('INSERT INTO users(name,username,password,created_at,email,auth_version) VALUES(?,?,?,?,?,1)');$query->execute([$name,$username,password_hash($password,PASSWORD_DEFAULT),gmdate('c'),$email]);}catch(PDOException){out(['error'=>'Ese usuario o correo ya está registrado'],409);}
-  $_SESSION['user_id']=(int)$db->lastInsertId();$_SESSION['auth_version']=1;$now=gmdate('c');$query=$db->prepare('INSERT INTO user_profiles(user_id,display_name,bio,avatar_color,updated_at) VALUES(?, ?, "", "#ff2d74", ?)');$query->execute([$_SESSION['user_id'],$name,$now]);$query=$db->prepare('INSERT INTO user_settings(user_id,tmdb_secret,updated_at) VALUES(?,"",?)');$query->execute([$_SESSION['user_id'],$now]);session_regenerate_id(true);out(['ok'=>true,'user'=>['id'=>$_SESSION['user_id'],'name'=>$name,'username'=>$username,'email'=>$email],'csrfToken'=>csrfToken()]);
+  $bucket='signup-fail:'.$_SESSION['registration_bucket'];
+  $check=$db->prepare('SELECT attempts,window_started FROM action_attempts WHERE client_key=?');
+  $check->execute([$bucket]);$prior=$check->fetch(PDO::FETCH_ASSOC);$check->closeCursor();
+  if($prior){
+    $remaining=registrationDelay((int)$prior['attempts'])+(int)$prior['window_started']-time();
+    if($remaining>0){header('Retry-After: '.$remaining);out(['error'=>'Espera antes de volver a registrarte','retryAfter'=>$remaining],429);}
+  }
+  // Short shared burst guard protects hashing even if a bot rotates cookies.
+  consumeActionLimit($db,'signup-burst',30,60);
+  $hash=password_hash($password,PASSWORD_DEFAULT);
+  $db->beginTransaction();
+  try{
+    $query=$db->prepare('INSERT INTO users(name,username,password,created_at,email,auth_version) VALUES(?,?,?,?,?,1)');
+    $query->execute([$name,$username,$hash,gmdate('c'),$email]);
+    $newId=(int)$db->lastInsertId();$now=gmdate('c');
+    $db->prepare('INSERT INTO user_profiles(user_id,display_name,bio,avatar_color,updated_at) VALUES(?, ?, "", "#ff2d74", ?)')->execute([$newId,$name,$now]);
+    $db->prepare('INSERT INTO user_settings(user_id,tmdb_secret,updated_at) VALUES(?,"",?)')->execute([$newId,$now]);
+    $db->prepare('DELETE FROM action_attempts WHERE client_key=?')->execute([$bucket]);
+    $db->commit();
+  }catch(PDOException $error){
+    $db->rollBack();
+    if(!str_contains($error->getMessage(),'UNIQUE constraint failed: users.'))out(['error'=>'No se pudo crear la cuenta. Inténtalo más tarde'],500);
+    $db->prepare('INSERT INTO action_attempts VALUES(?,1,?) ON CONFLICT(client_key) DO UPDATE SET attempts=CASE WHEN window_started<=excluded.window_started-900 THEN 1 ELSE attempts+1 END,window_started=excluded.window_started')->execute([$bucket,time()]);
+    out(['error'=>'Ese usuario o correo ya está registrado'],409);
+  }
+  $_SESSION['user_id']=$newId;$_SESSION['auth_version']=1;session_regenerate_id(true);
+  out(['ok'=>true,'user'=>['id'=>$newId,'name'=>$name,'username'=>$username,'email'=>$email],'csrfToken'=>csrfToken()]);
 }
 if($action==='login'&&$_SERVER['REQUEST_METHOD']==='POST'){
   requireCsrf();$input=body();$username=trim((string)($input['username']??''));$key=hash('sha256',clientIp().'|'.mb_strtolower($username));checkLoginLimit($db,$key);$query=$db->prepare('SELECT * FROM users WHERE username=?');$query->execute([$username]);$user=$query->fetch(PDO::FETCH_ASSOC);
