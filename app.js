@@ -190,15 +190,84 @@ function groupProfileOverview(){
  const stats=app.querySelector('.profile-head .stats');if(stats){stats.classList.add('overview-stats');const label=stats.querySelector('.stat span');if(label)label.textContent='CAPÍTULOS Y PELÍCULAS VISTOS';metrics.append(stats)}activity.append(metrics);if(genres){genres.classList.add('overview-genres');activity.append(genres)}overview.append(activity);if(status)overview.append(status);dashboard.before(overview);dashboard.remove();columns.remove();
 }
 let adminFilters={q:'',recent:false,sort:'newest'};
-function adminQuery(){return new URLSearchParams({q:adminFilters.q,recent:adminFilters.recent?'1':'0',sort:adminFilters.sort}).toString()}
+function adminQuery(){return new URLSearchParams({q:adminFilters.q,recent:adminFilters.recent?'1':'0',access:adminFilters.access||'',sort:adminFilters.sort}).toString()}
+const adminLabels={remove:'Cuenta eliminada',revoke:'Sesiones cerradas',suspend:'Cuenta suspendida',restore:'Cuenta reactivada'};
+function manageDialog(user,page){
+ const modal=document.createElement('dialog');
+ modal.className='account-modal';
+ modal.setAttribute('aria-labelledby','manageTitle');
+ modal.innerHTML=`<form class="profile-form">
+ <p class="eyebrow">Gestión de cuenta · ID ${Number(user.id)}</p>
+ <h2 id="manageTitle">@${esc(user.username)}</h2>
+ <label>Acción<select name="operation"><option value="revoke">Cerrar todas sus sesiones</option>${Number(user.suspended)?'<option value="restore">Reactivar cuenta</option>':'<option value="suspend">Suspender cuenta</option>'}<option value="remove">Eliminar cuenta definitivamente</option></select></label>
+ <p role="status"></p>
+ <label>Escribe el usuario exacto sin @<input name="confirmation" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+ <label>Tu contraseña de administración<input name="password" required type="password" autocomplete="current-password"></label>
+ <div role="alert" class="form-error"></div>
+ <div class="actions"><button type="button" class="btn secondary">Cancelar</button><button type="submit" class="btn"></button></div></form>`;
+ document.body.append(modal);
+ const form=modal.querySelector('form'),submit=form.querySelector('[type=submit]'),select=form.elements.operation;
+ const cancel=form.querySelector('[type=button]');
+ cancel.onclick=()=>modal.close();
+ modal.onclose=()=>modal.remove();
+ select.onchange=()=>{
+   const remove=select.value==='remove';
+   form.elements.password.value='';form.elements.confirmation.value='';
+   form.querySelector('[role=status]').textContent=remove?'Se borrarán el perfil, la foto, la biblioteca, el historial y las valoraciones. No se puede deshacer. Las copias anteriores pueden conservar datos hasta que caduquen.':'La persona tendrá que volver a iniciar sesión. Mantendrá su cuenta y sus datos.';
+   submit.textContent=remove?'Eliminar cuenta':'Cerrar sesiones';
+   if(select.value==='suspend'){submit.textContent='Suspender cuenta';form.querySelector('[role=status]').textContent='Se cerrarán sus sesiones y no podrá entrar hasta que la reactives. Conservará sus datos.'}
+   if(select.value==='restore'){submit.textContent='Reactivar cuenta';form.querySelector('[role=status]').textContent='Podrá volver a entrar con su contraseña.'}
+   submit.classList.toggle('remove-account',remove);
+ };
+ select.onchange();
+ form.onsubmit=async event=>{
+   event.preventDefault();
+   const payload={...Object.fromEntries(new FormData(form)),id:Number(user.id)},error=form.querySelector('[role=alert]');
+   if(payload.confirmation!==user.username){error.textContent='El usuario no coincide.';return}
+   if(payload.operation==='remove'&&!confirm('¿Eliminar definitivamente la cuenta @'+user.username+' y sus datos?'))return;
+   submit.disabled=cancel.disabled=select.disabled=true;
+   modal.oncancel=e=>e.preventDefault();
+   try{
+     const response=await apiFetch('./api.php?action=admin_manage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+     const result=await response.json();
+     if(!response.ok||!result.ok)throw new Error(result.error||'No se pudo completar la acción.');
+     modal.close();showToast(adminLabels[payload.operation]);
+     if(currentView==='admin')openAdminAccounts(page);
+   }catch(e){error.textContent=e.message;form.elements.password.value=''}
+   finally{submit.disabled=cancel.disabled=select.disabled=false;modal.oncancel=null}
+ };
+ modal.showModal();
+}
 function renderAdminTools(data){
  const summary=data.summary||{},section=app.querySelector('.settings-card');if(!section)return;
  section.insertAdjacentHTML('beforebegin','<section class="settings-card"><h2>Protección del registro</h2><p>Sesiones en espera: '+Number(summary.blockedSessions)+' · Límite compartido: '+(summary.burstSeconds?Number(summary.burstSeconds)+' s restantes':'sin bloqueo')+'</p><button class="btn secondary" data-action="unlock-registration">Desbloquear registros</button></section>');
- section.insertAdjacentHTML('beforebegin',`<section class="admin-summary"><div class="metric-card"><strong>${Number(summary.accounts)||0}</strong><small>Cuentas registradas</small></div><div class="metric-card"><strong>${Number(summary.last30Days)||0}</strong><small>Altas en los últimos 30 días</small></div><div class="metric-card"><strong>${Number(summary.withEmail)||0}</strong><small>Cuentas con correo</small></div></section><form id="adminFilters" class="settings-card admin-filters"><label>Buscar usuario, nombre o correo<input name="q" maxlength="100" value="${esc(adminFilters.q)}" placeholder="Buscar una cuenta"></label><label>Registro<select name="recent"><option value="0">Todas las cuentas</option><option value="1" ${adminFilters.recent?'selected':''}>Últimos 30 días</option></select></label><label>Orden<select name="sort"><option value="newest">Más recientes primero</option><option value="oldest" ${adminFilters.sort==='oldest'?'selected':''}>Más antiguas primero</option></select></label><button class="btn" type="submit">Aplicar filtros</button><button class="btn secondary" type="button" data-action="admin-refresh">Actualizar</button></form>`);
+ section.insertAdjacentHTML('beforebegin',`<section class="admin-summary"><div class="metric-card"><strong>${Number(summary.accounts)||0}</strong><small>Cuentas registradas</small></div><div class="metric-card"><strong>${Number(summary.last30Days)||0}</strong><small>Altas en los últimos 30 días</small></div><div class="metric-card"><strong>${Number(summary.withEmail)||0}</strong><small>Cuentas con correo</small></div></section><form id="adminFilters" class="settings-card admin-filters"><label>Buscar usuario, nombre o correo<input name="q" maxlength="100" value="${esc(adminFilters.q)}" placeholder="Buscar una cuenta"></label><label>Registro<select name="recent"><option value="0">Todas las cuentas</option><option value="1" ${adminFilters.recent?'selected':''}>Últimos 30 días</option></select></label><label>Acceso<select name="access"><option value="">Todos</option><option value="enabled">Habilitado</option><option value="suspended">Suspendido</option></select></label><label>Orden<select name="sort"><option value="newest">Más recientes primero</option><option value="oldest" ${adminFilters.sort==='oldest'?'selected':''}>Más antiguas primero</option></select></label><button class="btn" type="submit">Aplicar filtros</button><button class="btn secondary" type="button" data-action="admin-refresh">Actualizar</button></form>`);
  section.querySelector('.muted').textContent='Exporta las cuentas filtradas. Información privada: no compartas este archivo públicamente.';
- if(!data.users.length)section.querySelector('tbody').innerHTML='<tr><td colspan="5">No hay cuentas que coincidan con los filtros.</td></tr>';
+ section.classList.add('account-directory');
+ section.querySelector('thead tr').insertAdjacentHTML('beforeend','<th>Acceso</th><th>Acciones</th>');
+ section.querySelectorAll('tbody tr').forEach((row,index)=>{
+   const user=data.users[index],access=row.insertCell(),cell=row.insertCell();
+   access.textContent=Number(user.suspended)?'Suspendido':'Habilitado';
+   access.style.color=Number(user.suspended)?'var(--accent)':'var(--green)';
+   const date=new Date(user.created_at);
+   if(!isNaN(date))row.cells[4].textContent=date.toLocaleDateString('es-ES',{dateStyle:'medium'});
+   if(Number(user.id)===Number(currentUser.id)){cell.innerHTML='<strong class="admin-self">Tu cuenta</strong>';return}
+   const button=document.createElement('button');button.className='btn secondary';button.textContent='Gestionar';
+   button.setAttribute('aria-label','Gestionar @'+user.username);
+   button.onclick=()=>manageDialog(user,data.page);cell.append(button);
+ });
+ if(!data.users.length)section.querySelector('tbody').innerHTML='<tr><td colspan="7">No hay cuentas que coincidan con los filtros.</td></tr>';
+ const protection=app.querySelector('.settings-card');
+ protection.classList.add('registration-tools');
+ app.querySelector('#adminFilters [name=access]').value=adminFilters.access||'';
+ app.querySelector('.admin-summary').insertAdjacentHTML('beforeend','<div class="metric-card"><strong>'+Number(summary.suspended)+'</strong><small>Cuentas suspendidas</small></div>');
+ section.after(protection);
+ const log=document.createElement('details');log.className='settings-card';
+ log.innerHTML='<summary>Historial de gestión · últimas 20 acciones</summary>'+
+ ((summary.events||[]).map(item=>'<p><strong>'+esc(adminLabels[item.operation]||'Acción')+'</strong> · Cuenta #'+Number(item.target)+' · Administración #'+Number(item.actor)+' · '+esc(new Date(item.created_at).toLocaleString('es-ES'))+'</p>').join('')||'<p>Aún no hay acciones registradas.</p>');
+ protection.after(log);
 }
-document.addEventListener('submit',event=>{if(event.target.id!=='adminFilters')return;event.preventDefault();const data=new FormData(event.target);adminFilters={q:String(data.get('q')||'').trim(),recent:data.get('recent')==='1',sort:String(data.get('sort'))};openAdminAccounts(1)});
+document.addEventListener('submit',event=>{if(event.target.id!=='adminFilters')return;event.preventDefault();const data=new FormData(event.target);adminFilters={access:data.get('access'),q:String(data.get('q')||'').trim(),recent:data.get('recent')==='1',sort:String(data.get('sort'))};openAdminAccounts(1)});
 document.addEventListener('click',event=>{if(event.target.closest('[data-action="admin-refresh"]'))openAdminAccounts(1)});
 async function openAdminAccounts(page=1){
  if(!currentUser?.isAdmin)return;

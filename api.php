@@ -59,6 +59,8 @@ $userColumns=array_column($db->query('PRAGMA table_info(users)')->fetchAll(PDO::
 $profileColumns=array_column($db->query('PRAGMA table_info(user_profiles)')->fetchAll(PDO::FETCH_ASSOC),'name');
 if(!in_array('theme',$profileColumns,true))$db->exec('ALTER TABLE user_profiles ADD COLUMN theme TEXT NOT NULL DEFAULT "light"');
 if(!in_array('email',$userColumns,true))$db->exec('ALTER TABLE users ADD COLUMN email TEXT');
+if(!in_array('suspended',$userColumns,true))$db->exec('ALTER TABLE users ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0');
+$db->exec('CREATE TABLE IF NOT EXISTS admin_events(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL, target INTEGER NOT NULL, operation TEXT NOT NULL, created_at TEXT NOT NULL)');
 if(!in_array('auth_version',$userColumns,true))$db->exec('ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1');
 $trackingColumns=array_column($db->query('PRAGMA table_info(show_tracking)')->fetchAll(PDO::FETCH_ASSOC),'name');
 if(!in_array('is_tracking',$trackingColumns,true))$db->exec('ALTER TABLE show_tracking ADD COLUMN is_tracking INTEGER NOT NULL DEFAULT 1');
@@ -69,7 +71,7 @@ $db->exec('CREATE TABLE IF NOT EXISTS password_reset_tokens(id INTEGER PRIMARY K
 function out(array $value,int $code=200):never { http_response_code($code);echo json_encode($value,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit; }
 function body():array { if((int)($_SERVER['CONTENT_LENGTH']??0)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$raw=file_get_contents('php://input',false,null,0,2097153)?:'{}';if(strlen($raw)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$value=json_decode($raw,true);if(!is_array($value))out(['error'=>'JSON no válido'],400);if(!empty($_SESSION['user_id']))enforceWriteBudget($GLOBALS['db'],userId(),$value);return $value; }
 function clientIp():string { return safeClientIp(); }
-function userId():int { global $db;if(empty($_SESSION['user_id']))out(['error'=>'Debes iniciar sesión'],401);$uid=(int)$_SESSION['user_id'];$query=$db->prepare('SELECT auth_version FROM users WHERE id=?');$query->execute([$uid]);$version=$query->fetchColumn();if($version===false)out(['error'=>'Debes iniciar sesión'],401);if(!isset($_SESSION['auth_version']))$_SESSION['auth_version']=(int)$version;if((int)$_SESSION['auth_version']!==(int)$version){$_SESSION=[];session_destroy();out(['error'=>'Tu sesión ha caducado'],401);}return $uid; }
+function userId():int { global $db;if(empty($_SESSION['user_id']))out(['error'=>'Debes iniciar sesión'],401);$uid=(int)$_SESSION['user_id'];$query=$db->prepare('SELECT auth_version FROM users WHERE id=? AND suspended=0');$query->execute([$uid]);$version=$query->fetchColumn();if($version===false)out(['error'=>'Debes iniciar sesión'],401);if(!isset($_SESSION['auth_version']))$_SESSION['auth_version']=(int)$version;if((int)$_SESSION['auth_version']!==(int)$version){$_SESSION=[];session_destroy();out(['error'=>'Tu sesión ha caducado'],401);}return $uid; }
 function cleanUser(array $user):array { return ['id'=>(int)$user['id'],'name'=>$user['name'],'username'=>$user['username'],'email'=>(string)($user['email']??''),'isAdmin'=>isAccountAdmin((int)$user['id'])]; }
 function csrfToken():string { if(empty($_SESSION['csrf']))$_SESSION['csrf']=bin2hex(random_bytes(32));return $_SESSION['csrf']; }
 function requireCsrf():void { $given=(string)($_SERVER['HTTP_X_CSRF_TOKEN']??'');if($given===''||!hash_equals(csrfToken(),$given))out(['error'=>'Solicitud no autorizada'],403); }
@@ -150,6 +152,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
 }
 avatarRoute($db,$action);
 if($action==='admin_accounts')serveAdminAccounts($db);
+if($action==='admin_manage')manageAccount($db);
 if($action==='unlock_registration'&&$_SERVER['REQUEST_METHOD']==='POST'){
   if(!isAccountAdmin(userId()))out(['error'=>'Acceso reservado a administración'],403);
   requireCsrf();consumeActionLimit($db,'admin-unlock:'.userId(),5,3600);
@@ -163,7 +166,7 @@ if($action==='status'){
   $count=(int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
   $registrationOpen=$count===0||getenv('MARATON_ALLOW_REGISTRATION')==='1';
   if(empty($_SESSION['user_id']))out(['authenticated'=>false,'hasUsers'=>$count>0,'registrationOpen'=>$registrationOpen,'passwordResetAvailable'=>smtpConfigured(),'csrfToken'=>csrfToken()]);
-  $query=$db->prepare('SELECT id,name,username,email,auth_version FROM users WHERE id=?');$query->execute([$_SESSION['user_id']]);$user=$query->fetch(PDO::FETCH_ASSOC);
+  $query=$db->prepare('SELECT id,name,username,email,auth_version FROM users WHERE id=? AND suspended=0');$query->execute([$_SESSION['user_id']]);$user=$query->fetch(PDO::FETCH_ASSOC);
   if(!$user){$_SESSION=[];session_regenerate_id(true);out(['authenticated'=>false,'hasUsers'=>$count>0,'registrationOpen'=>$registrationOpen,'passwordResetAvailable'=>smtpConfigured(),'csrfToken'=>csrfToken()],401);}
   if(!isset($_SESSION['auth_version']))$_SESSION['auth_version']=(int)$user['auth_version'];
   if((int)$_SESSION['auth_version']!==(int)$user['auth_version']){$_SESSION=[];session_regenerate_id(true);out(['authenticated'=>false,'hasUsers'=>$count>0,'registrationOpen'=>$registrationOpen,'passwordResetAvailable'=>smtpConfigured(),'csrfToken'=>csrfToken()],401);}
@@ -206,7 +209,7 @@ if($action==='register'&&$_SERVER['REQUEST_METHOD']==='POST'){
   out(['ok'=>true,'user'=>['id'=>$newId,'name'=>$name,'username'=>$username,'email'=>$email],'csrfToken'=>csrfToken()]);
 }
 if($action==='login'&&$_SERVER['REQUEST_METHOD']==='POST'){
-  requireCsrf();$input=body();$username=trim((string)($input['username']??''));$key=hash('sha256',clientIp().'|'.mb_strtolower($username));checkLoginLimit($db,$key);$query=$db->prepare('SELECT * FROM users WHERE username=?');$query->execute([$username]);$user=$query->fetch(PDO::FETCH_ASSOC);
+  requireCsrf();$input=body();$username=trim((string)($input['username']??''));$key=hash('sha256',clientIp().'|'.mb_strtolower($username));checkLoginLimit($db,$key);$query=$db->prepare('SELECT * FROM users WHERE username=? AND suspended=0');$query->execute([$username]);$user=$query->fetch(PDO::FETCH_ASSOC);
   if(!$user||!password_verify((string)($input['password']??''),$user['password'])){recordLoginFailure($db,$key);out(['error'=>'Usuario o contraseña incorrectos'],401);}
   $query=$db->prepare('DELETE FROM login_attempts WHERE client_key=?');$query->execute([$key]);$_SESSION['user_id']=(int)$user['id'];$_SESSION['auth_version']=(int)$user['auth_version'];session_regenerate_id(true);out(['ok'=>true,'user'=>cleanUser($user),'csrfToken'=>csrfToken()]);
 }
@@ -266,7 +269,7 @@ if($action==='change_password'&&$_SERVER['REQUEST_METHOD']==='POST'){
     $update=$db->prepare('UPDATE users SET password=?,auth_version=auth_version+1 WHERE id=? AND password=?');$update->execute([password_hash($next,PASSWORD_DEFAULT),$uid,$old]);
     if($update->rowCount()!==1)throw new RuntimeException('Concurrent password change');
     $delete=$db->prepare('DELETE FROM password_reset_tokens WHERE user_id=?');$delete->execute([$uid]);
-    $query=$db->prepare('SELECT auth_version FROM users WHERE id=?');$query->execute([$uid]);$version=(int)$query->fetchColumn();$db->commit();
+    $query=$db->prepare('SELECT auth_version FROM users WHERE id=? AND suspended=0');$query->execute([$uid]);$version=(int)$query->fetchColumn();$db->commit();
     session_regenerate_id(true);$_SESSION['auth_version']=$version;unset($_SESSION['csrf']);
     out(['ok'=>true,'csrfToken'=>csrfToken(),'message'=>'Contraseña actualizada. Se han cerrado las demás sesiones.']);
   }catch(Throwable $error){if($db->inTransaction())$db->rollBack();out(['error'=>'No se pudo cambiar la contraseña. Inténtalo de nuevo.'],500);}
