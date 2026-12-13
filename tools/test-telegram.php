@@ -1,0 +1,21 @@
+<?php
+require __DIR__.'/../docker/telegram.php';
+$msg=['from'=>['id'=>123],'chat'=>['id'=>123,'type'=>'private'],'text'=>'/usuarios'];
+if(privateCommand($msg,'123')!=='/usuarios'||privateCommand($msg,'456')!=='')throw new LogicException('Owner');
+$msg['chat']['type']='group';
+if(privateCommand($msg,'123')!=='')throw new LogicException('Group');
+$db=new PDO('sqlite::memory:');
+$db->exec("CREATE TABLE users(id INTEGER,auth_version INTEGER,created_at TEXT);
+ INSERT INTO users VALUES(1,1,'2020-01-01');
+ CREATE TABLE user_data(updated_at TEXT);
+ CREATE TABLE admin_events(operation TEXT);
+ CREATE TABLE notification_counts(slot INTEGER,kind TEXT,n INTEGER)");
+$slot=intdiv(time(),900);
+$db->exec("INSERT INTO notification_counts VALUES($slot,'register',2),($slot,'failed',9)");
+$state=[];
+$first=botAlerts($db,$state);
+if(!str_contains($first,'Nuevas cuentas: 2')||str_contains($first,'Intentos fallidos de inicio')||botAlerts($db,$state)!=='')throw new LogicException('Duplicate');
+$db->exec("UPDATE notification_counts SET n=10 WHERE kind='failed'");
+if(!str_contains(botAlerts($db,$state),'Intentos fallidos de inicio'))throw new LogicException('Threshold');
+if(count(botInfo($db))!==6)throw new LogicException('Commands');
+echo "Telegram: OK\n";

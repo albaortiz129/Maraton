@@ -75,7 +75,29 @@ $db->exec('CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email C
 $db->exec('CREATE TABLE IF NOT EXISTS action_attempts(client_key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, window_started INTEGER NOT NULL)');
 $db->exec('CREATE TABLE IF NOT EXISTS password_reset_tokens(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)');
 
-function out(array $value,int $code=200):never { http_response_code($code);echo json_encode($value,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit; }
+function out(array $value,int $code=200):never {
+  if(getenv('MARATON_ALERTS')==='1'){
+    try {
+      global $db;
+      $action=$_GET['action']??'data';
+      $event=match(true){
+        $code>=500=>'error',
+        $code===403&&in_array($action,['admin_accounts','admin_manage','admin_bugs','resolve_bug','unlock_registration'],true)=>'denied',
+        $code===401&&$action==='login'=>'failed',
+        $code===429&&$action==='register'=>'limited',
+        $code>=300=>null,
+        $action==='login'&&($_SESSION['user_id']??0)===1=>'login',
+        in_array($action,['register','delete_account','report_bug'],true)=>$action,
+        default=>null
+      };
+      if($event&&isset($db)&&!$db->inTransaction()){
+        $db->exec('CREATE TABLE IF NOT EXISTS notification_counts(slot INTEGER,kind TEXT,n INTEGER,PRIMARY KEY(slot,kind))');
+        $db->prepare('INSERT INTO notification_counts VALUES(?,?,1) ON CONFLICT(slot,kind) DO UPDATE SET n=n+1')->execute([intdiv(time(),900),$event]);
+      }
+    }catch(Throwable $e){error_log('Maraton: aviso no registrado');}
+  }
+  http_response_code($code);echo json_encode($value,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);exit;
+}
 function body():array { if((int)($_SERVER['CONTENT_LENGTH']??0)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$raw=file_get_contents('php://input',false,null,0,2097153)?:'{}';if(strlen($raw)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$value=json_decode($raw,true);if(!is_array($value))out(['error'=>'JSON no válido'],400);if(!empty($_SESSION['user_id']))enforceWriteBudget($GLOBALS['db'],userId(),$value);return $value; }
 function clientIp():string { return safeClientIp(); }
 function userId():int { global $db;if(empty($_SESSION['user_id']))out(['error'=>'Debes iniciar sesión'],401);$uid=(int)$_SESSION['user_id'];$query=$db->prepare('SELECT auth_version FROM users WHERE id=? AND suspended=0');$query->execute([$uid]);$version=$query->fetchColumn();if($version===false)out(['error'=>'Debes iniciar sesión'],401);if((int)($_SESSION['auth_version']??0)!==(int)$version){$_SESSION=[];session_destroy();out(['error'=>'Tu sesión ha caducado'],401);}return $uid; }

@@ -6,6 +6,7 @@ docker/**
 !docker/mpm-prefork.conf
 !docker/entrypoint.sh
 !docker/backup.php
+!docker/telegram.php
 !api.php
 !security.php
 !avatar.php
