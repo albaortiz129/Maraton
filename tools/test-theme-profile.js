@@ -112,6 +112,30 @@ const { chromium } = require('playwright');
     assert.equal(await page.locator('.profile-head .stats').count(),0);
     assert.equal(await page.evaluate(()=>profileDuration(6285*60)),'8 meses, 21 días y 21 horas');
     assert.equal(await page.evaluate(()=>profileDuration(45)),'45 minutos');
+    await page.route('**/api.php?action=tmdb&path=*',async route=>{
+      const path=new URL(route.request().url()).searchParams.get('path');
+      if(path.startsWith('/movie/98765?'))return route.fulfill({json:{runtime:null}});
+      if(path==='/movie/98765/durations')return route.fulfill({json:{runtime:119}});
+      if(path==='/tv/98766/durations')return route.fulfill({json:{episodes:{'2-4':[24,'2026-01-01'],'2-5':[50,'2025-01-01']}}});
+      if(path.startsWith('/tv/98766/season/2?'))return route.fulfill({json:{episodes:[
+        {episode_number:1,runtime:21},{episode_number:2,runtime:56},
+        {episode_number:3,runtime:90},{episode_number:4,runtime:null,air_date:'2026-01-01'},
+        {episode_number:5,runtime:null,air_date:'2026-01-02'}
+      ]}});
+      return route.continue();
+    });
+    const timeResult=await page.evaluate(async()=>{
+      const previous=state,shows=SHOWS;
+      try{
+        state={watching:{1:1,2:4,3:0},watchedEpisodes:{1:['1-1'],2:['2-1','2-2','2-4','2-1','2-5']}};
+        SHOWS=[{id:1,contentType:'movie',tmdbId:98765},{id:2,tmdbId:98766},{id:3,contentType:'movie',runtime:100,tmdbId:123}];
+        await updateWatchTime();
+        return [app.querySelector('[data-watch-time]').textContent,app.querySelector('[data-watch-progress]')];
+      }finally{state=previous;SHOWS=shows;await updateWatchTime()}
+    });
+    assert.equal(timeResult[0],'3 horas y 40 minutos');
+    assert.equal(timeResult[1],null);
+    await page.unroute('**/api.php?action=tmdb&path=*');
     assert.deepEqual(await page.locator('.profile-overview h2,.profile-group-title h2').allTextContents(),['Tu actividad','Estado de tus títulos','Mis series','Mis películas']);
     for(const width of [375,1280]){
       await page.setViewportSize({width,height:800});

@@ -1,3 +1,5 @@
+.profile-activity .metric-card[hidden],.profile-activity [data-watch-detail][hidden] { display:none !important; }
+.support-links a { align-self:center; font-size:13px; color:var(--muted); }
 :root {
   --bg: #f7f5f2; --surface: #ffffff; --surface-2: #f0eeeb; --text: #292733;
   --muted: #686471; --accent: #b52658; --accent-2: #7657a0; --green: #187450;

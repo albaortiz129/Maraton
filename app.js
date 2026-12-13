@@ -159,7 +159,7 @@ async function refreshShowMetadata(old){tmdbCache.delete(`/${mediaType(old)}/${N
 async function refreshTrackedStatuses(){const tracked=Object.keys(state.watching).map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean),limit=Date.now()-6*60*60*1000;let completed=0,reopened=0;for(const show of tracked){if(reconcileShowStatus(show)){if(showCategory(show)==='completed')completed++;save();persistTrackRow(show.id).catch(()=>{})}}if(!tmdbToken)return;const shows=tracked.filter(show=>{if(!show.tmdbId||Number(show.metadataCheckedAt||0)>=limit)return false;const category=showCategory(show);return category==='completed'||category==='watching'});for(const show of shows){const before=showCategory(show);try{const result=await refreshShowMetadata(show);if(result.changed){const after=showCategory(result.show);if(after==='completed')completed++;else if(before==='completed'&&after==='watching')reopened++}}catch{}}if(completed||reopened){if(!dialog.open&&currentView!=='discover')render(currentView);showToast([completed?`${completed} finalizada${completed===1?'':'s'}`:'',reopened?`${reopened} de nuevo en viendo`:``].filter(Boolean).join(' · '))}}
 calendar=function(){const watching=Object.keys(state.watching).map(id=>SHOWS.find(show=>show.id==id)).filter(show=>show&&showCategory(show)==='watching'),continueItems=watching.map(show=>({show,next:nextAvailableEpisode(show)})).filter(item=>item.next),airing=Object.keys(state.watching).map(id=>SHOWS.find(show=>show.id==id)).filter(show=>show&&state.showStatus?.[show.id]!=='dropped'&&show.nextEpisode?.date>calendarToday()).sort((a,b)=>a.nextEpisode.date.localeCompare(b.nextEpisode.date)),fmt=date=>new Intl.DateTimeFormat('es-ES',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(`${date}T00:00:00Z`));return `<div class="section-head"><div><h1>Próximos</h1><p class="muted" id="calendarStatus">${tmdbToken?'Episodios ya emitidos que tienes pendientes':'Conecta TMDB para actualizar episodios y emisiones'}</p></div></div><div class="section-head"><div><h2>Capítulos pendientes</h2><p class="muted">Puede que algún capítulo aún no esté en tu plataforma.</p></div></div><section class="next-watch-list">${continueItems.map(({show,next})=>`<article class="next-watch-card"><button class="next-watch-main" data-show="${Number(show.id)}"><img src="${safeImage(show.poster)}" alt=""><span><small>Ya emitido · Pendiente de ver</small><strong>${esc(show.title)}</strong><em>T${next.season} · E${next.episode}</em></span></button><button class="mark-next" data-action="episode-real" data-id="${Number(show.id)}" data-season="${next.season}" data-ep="${next.episode}"><span>✓</span> Marcar como visto</button></article>`).join('')||'<div class="empty"><h2>Estás al día</h2><p>No tienes capítulos pendientes.</p></div>'}</section><div class="section-head"><div><h2>Próximas emisiones</h2></div></div><section class="calendar">${airing.map(show=>`<article class="day"><div class="day-date"><strong>${esc(fmt(show.nextEpisode.date))}</strong></div><div class="episode-row"><img src="${safeImage(show.poster)}" alt=""><div><strong>${esc(show.title)}</strong><p>T${Number(show.nextEpisode.season)} · E${Number(show.nextEpisode.episode)}${show.nextEpisode.name?` — ${esc(show.nextEpisode.name)}`:''}</p></div></div></article>`).join('')||'<div class="empty">No hay nuevas fechas anunciadas.</div>'}</section>`}
 function library(){const tracked=new Set([...Object.keys(state.watching).map(Number),...state.watchlist.map(Number)]),items=[...tracked].map(id=>SHOWS.find(show=>show.id===id)).filter(Boolean),mediaFilters=[['all','Todo'],['tv','Series'],['movie','Películas']],mediaItems=items.filter(show=>libraryMediaFilter==='all'||mediaType(show)===libraryMediaFilter),filters=[['all','Todas'],['watching','Viendo'],['completed','Finalizadas'],['watchlist','Ver más tarde'],['dropped','Ya no sigo']],visible=mediaItems.filter(show=>libraryFilter==='all'||showCategory(show)===libraryFilter);return `<div class="section-head"><div><h1>Biblioteca</h1><p class="muted">${items.length} ${items.length===1?'título guardado':'títulos guardados'}</p></div></div><div class="filter-chips media-filter-chips" role="tablist" aria-label="Filtrar por tipo">${mediaFilters.map(([key,label])=>`<button class="${libraryMediaFilter===key?'active':''}" data-library-media-filter="${key}" role="tab" aria-selected="${libraryMediaFilter===key}">${label}<span>${key==='all'?items.length:items.filter(show=>mediaType(show)===key).length}</span></button>`).join('')}</div><div class="filter-chips" role="tablist" aria-label="Filtrar por estado">${filters.map(([key,label])=>`<button class="${libraryFilter===key?'active':''}" data-library-filter="${key}" role="tab" aria-selected="${libraryFilter===key}">${label}<span>${key==='all'?mediaItems.length:mediaItems.filter(show=>showCategory(show)===key).length}</span></button>`).join('')}</div><section class="poster-grid library-grid">${visible.map(posterCard).join('')||'<div class="empty"><h2>No hay títulos aquí</h2><p>Cambia los filtros o añade contenido nuevo a tu biblioteca.</p></div>'}</section>`}
-function profileInsights(){const ids=Object.keys(state.watching),episodes=Object.values(state.watching).reduce((sum,value)=>sum+(Array.isArray(value)?value.length:Number(value)||0),0),minutes=episodes*45,ratings=Object.values(state.ratings).map(Number).filter(Boolean),average=ratings.length?(ratings.reduce((a,b)=>a+b,0)/ratings.length).toFixed(1):'—',days=new Set(state.history.map(item=>String(item.at).slice(0,10))).size,genres={};ids.map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean).forEach(show=>String(show.genre||'Otros').split(',').forEach(genre=>{const key=genre.trim();genres[key]=(genres[key]||0)+1}));const favorite=Object.entries(genres).sort((a,b)=>b[1]-a[1]).slice(0,3),statuses=[['watching','Viendo'],['completed','Finalizados'],['paused','En pausa'],['dropped','Ya no sigo']];return `<section class="profile-dashboard"><div class="metric-card"><small>Tiempo total estimado</small><strong>${profileDuration(minutes)}</strong>${minutes>=1440?`<small>Equivale a ${Math.floor(minutes/60).toLocaleString('es-ES',{useGrouping:true})} horas${minutes%60?' y '+minutes%60+' minutos':''}</small>`:""}</div><div class="metric-card"><span>✓</span><strong>${episodes}</strong><small>Capítulos y películas vistos</small></div></section><section class="profile-columns"><div class="settings-card profile-section"><h2>Estado de tus títulos</h2><div class="status-list">${statuses.map(([key,label])=>`<div><span>${label}</span><strong>${ids.filter(id=>(state.showStatus[id]||'watching')===key).length}</strong></div>`).join('')}<div><span>Para ver después</span><strong>${state.watchlist.length}</strong></div></div></div><div class="settings-card profile-section"><h3>Géneros favoritos</h3><div class="genre-list">${favorite.map(([genre,count])=>`<span>${esc(genre)} <b>${count}</b></span>`).join('')||'<p class="muted">Aún no hay datos.</p>'}</div></div></section>${statuses.map(([key,label])=>{const shows=ids.filter(id=>(state.showStatus[id]||'watching')===key).map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean);return shows.length?`<div class="section-head compact"><div><h2>${label}</h2><p class="muted">${shows.length} ${shows.length===1?'título':'títulos'}</p></div></div><section class="poster-grid profile-shelf">${shows.map(posterCard).join('')}</section>`:''}).join('')}`}
+function profileInsights(){const ids=Object.keys(state.watching),episodes=Object.values(state.watching).reduce((sum,value)=>sum+(Array.isArray(value)?value.length:Number(value)||0),0),ratings=Object.values(state.ratings).map(Number).filter(Boolean),average=ratings.length?(ratings.reduce((a,b)=>a+b,0)/ratings.length).toFixed(1):'—',days=new Set(state.history.map(item=>String(item.at).slice(0,10))).size,genres={};ids.map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean).forEach(show=>String(show.genre||'Otros').split(',').forEach(genre=>{const key=genre.trim();genres[key]=(genres[key]||0)+1}));const favorite=Object.entries(genres).sort((a,b)=>b[1]-a[1]).slice(0,3),statuses=[['watching','Viendo'],['completed','Finalizados'],['paused','En pausa'],['dropped','Ya no sigo']];return `<section class="profile-dashboard"><div class="metric-card"><small>Tiempo visto</small><strong data-watch-time>Calculando…</strong><small data-watch-detail></small></div><div class="metric-card"><span>✓</span><strong>${episodes}</strong><small>Capítulos y películas vistos</small></div></section><section class="profile-columns"><div class="settings-card profile-section"><h2>Estado de tus títulos</h2><div class="status-list">${statuses.map(([key,label])=>`<div><span>${label}</span><strong>${ids.filter(id=>(state.showStatus[id]||'watching')===key).length}</strong></div>`).join('')}<div><span>Para ver después</span><strong>${state.watchlist.length}</strong></div></div></div><div class="settings-card profile-section"><h3>Géneros favoritos</h3><div class="genre-list">${favorite.map(([genre,count])=>`<span>${esc(genre)} <b>${count}</b></span>`).join('')||'<p class="muted">Aún no hay datos.</p>'}</div></div></section>${statuses.map(([key,label])=>{const shows=ids.filter(id=>(state.showStatus[id]||'watching')===key).map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean);return shows.length?`<div class="section-head compact"><div><h2>${label}</h2><p class="muted">${shows.length} ${shows.length===1?'título':'títulos'}</p></div></div><section class="poster-grid profile-shelf">${shows.map(posterCard).join('')}</section>`:''}).join('')}`}
 async function refreshCalendar(){if(!tmdbToken)return;const shows=Object.keys(state.watching).map(id=>SHOWS.find(s=>s.id==id)).filter(s=>s?.tmdbId&&mediaType(s)==='tv');for(const old of shows){try{await refreshShowMetadata(old)}catch{}}if(currentView==='calendar'){app.innerHTML=calendar();const p=document.querySelector('#calendarStatus');if(p)p.textContent='Fechas y estados actualizados desde TMDB'}}
 function profile(){const watched=Object.values(state.watching).reduce((a,b)=>a+(Array.isArray(b)?b.length:Number(b)||0),0),name=String(state.name||currentUser?.name||'Usuario'),completed=Object.values(state.showStatus).filter(x=>x==='completed').length,history=state.history.slice(0,8);return `<section class="profile-head"><div class="profile-avatar" style="background:${esc(state.profile.avatarColor||'#ff2d74')}">${profileAvatar(name)}</div><div class="profile-copy"><h1>${esc(name)}</h1><span class="muted">@${esc(currentUser?.username||'local')}</span><p>${esc(state.profile.bio||'Añade una biografía a tu perfil')}</p></div><div class="profile-actions"><button class="btn secondary" data-action="toggle-profile-edit">Editar perfil</button><button type="button" class="text-btn" data-action="logout">Cerrar sesión</button></div><div class="stats"><div class="stat"><strong>${watched}</strong><span>VISTOS</span></div><div class="stat"><strong>${Object.keys(state.watching).length}</strong><span>Títulos</span></div><div class="stat"><strong>${completed}</strong><span>Finalizados</span></div></div></section><form id="profileForm" class="settings-card profile-form" hidden><p class="eyebrow">Datos personales</p><h2>Editar perfil</h2><label>Nombre<input name="name" maxlength="80" required value="${esc(name)}"></label><label>Correo<input name="email" type="email" maxlength="254" value="${esc(currentUser?.email||'')}" placeholder="tu@correo.com"></label><label>Biografía<textarea name="bio" maxlength="240" rows="3">${esc(state.profile.bio||'')}</textarea></label><label>Color del avatar<input name="avatarColor" type="color" value="${/^#[0-9a-f]{6}$/i.test(state.profile.avatarColor||'')?esc(state.profile.avatarColor):'#ff2d74'}"></label><div class="actions"><button class="btn" type="submit">Guardar perfil</button><button class="btn secondary" type="button" data-action="toggle-profile-edit">Cancelar</button></div></form><div class="section-head"><div><h2>Mis títulos</h2><p class="muted">Series y películas de tu biblioteca</p></div></div><section class="poster-grid">${Object.keys(state.watching).map(id=>SHOWS.find(s=>s.id==id)).filter(Boolean).map(posterCard).join('')||'<div class="empty">Todavía no has añadido ningún título.</div>'}</section><div class="settings-card"><p class="eyebrow">Actividad reciente</p><h2>Historial</h2><div class="activity-list">${history.map(item=>`<div><span>✓</span><p><b>${esc(item.title)}</b><small>${esc(item.episode)} · ${new Date(item.at).toLocaleDateString('es-ES')}</small></p></div>`).join('')||'<p class="muted">Tu actividad aparecerá aquí.</p>'}</div></div><footer class="catalog-credit"><small>Datos e imágenes de TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</small></footer>`}
 function updateChrome(){const avatar=document.querySelector('.topbar .avatar'),name=String(state.name||currentUser?.name||currentUser?.username||'U');avatar.innerHTML=profileAvatar(name);avatar.style.background=state.profile?.avatarColor||'#ff2d74';avatar.setAttribute('title',`Perfil de ${name}`);if(currentView==='profile'&&state.history.length){const activity=app.querySelector('.activity-list');if(activity&&!activity.parentElement.querySelector('[data-action="clear-history"]'))activity.insertAdjacentHTML('afterend','<button class="text-btn danger-action" data-action="clear-history">Borrar historial de actividad</button>')}}
@@ -167,6 +167,104 @@ const recommendationsShell=()=>`<div class="section-head"><div><h2>Recomendacion
 async function loadHomeRecommendations(){const target=document.querySelector('#homeRecommendations');if(!target||!tmdbToken||homeRecommendationsLoading)return;homeRecommendationsLoading=true;try{const used=new Set([...Object.keys(state.watching).map(Number),...state.watchlist.map(Number)]),seeds=state.history.map(item=>SHOWS.find(show=>show.id==item.showId)).filter(show=>show?.tmdbId).concat(SHOWS.filter(show=>used.has(Number(show.id))&&show.tmdbId)).filter((show,index,list)=>list.findIndex(item=>item.id===show.id)===index).slice(0,3),raw=[];for(const seed of seeds){const type=mediaType(seed),data=await tmdb(`/${type}/${seed.tmdbId}/recommendations?language=es-ES&page=1`);raw.push(...(data.results||[]).map(item=>({...item,media_type:type})));if(raw.length>=18)break}if(raw.length<8){const data=await tmdb('/trending/all/week?language=es-ES');raw.push(...(data.results||[]).filter(item=>item.media_type==='tv'||item.media_type==='movie'))}const seen=new Set(),items=raw.map(item=>fromTmdb(item,item.media_type==='movie'?'movie':'tv')).filter(show=>!used.has(Number(show.id))&&!seen.has(show.id)&&seen.add(show.id)).slice(0,12);storeShows(items);if(currentView==='home'&&document.querySelector('#homeRecommendations'))document.querySelector('#homeRecommendations').innerHTML=items.map(posterCard).join('')||'<div class="empty">No hay recomendaciones nuevas por ahora.</div>'}catch(error){if(currentView==='home'&&document.querySelector('#homeRecommendations'))document.querySelector('#homeRecommendations').innerHTML='<div class="empty">No se pudieron actualizar las recomendaciones.</div>'}finally{homeRecommendationsLoading=false}}
 function organizeProfile(){app.querySelectorAll('.profile-shelf').forEach(shelf=>{const head=shelf.previousElementSibling;shelf.remove();if(head?.matches('.section-head.compact'))head.remove()});const historyCard=[...app.querySelectorAll('.settings-card')].find(card=>card.querySelector('h2')?.textContent==='Historial');historyCard?.remove();const tracked=new Set([...Object.keys(state.watching),...state.watchlist.map(String)]),recent=[];state.history.forEach(item=>{const id=String(item.showId);if(tracked.has(id)&&!recent.includes(id))recent.push(id)});const ids=[...recent,...[...tracked].filter(id=>!recent.includes(id))],all=ids.map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean),series=all.filter(show=>mediaType(show)==='tv'),movies=all.filter(show=>mediaType(show)==='movie'),groups=[{type:'tv',title:'Mis series',description:'Tu seguimiento por capítulos',items:series,categories:[['watching','Viendo ahora','Series empezadas con capítulos pendientes'],['completed','Finalizadas','Series con todos los capítulos disponibles vistos'],['watchlist','Ver más tarde','Series que todavía no has empezado'],['dropped','Ya no sigo','Series que has dejado, conservando el progreso']]},{type:'movie',title:'Mis películas',description:'Películas pendientes y vistas',items:movies,categories:[['watchlist','Ver más tarde','Películas que tienes pendientes'],['completed','Vistas','Películas que ya has marcado como vistas']]}];const statusCard=[...app.querySelectorAll('.profile-section')].find(card=>card.querySelector('h2')?.textContent==='Estado de tus títulos'),statusList=statusCard?.querySelector('.status-list');if(statusList)statusList.innerHTML=`<div><span>Series</span><strong>${series.length}</strong></div><div><span>Películas</span><strong>${movies.length}</strong></div><div><span>Viendo ahora</span><strong>${series.filter(show=>showCategory(show)==='watching').length}</strong></div><div><span>Finalizados</span><strong>${all.filter(show=>showCategory(show)==='completed').length}</strong></div>`;const head=[...app.querySelectorAll('.section-head')].find(item=>item.querySelector('h2')?.textContent==='Mis títulos'),grid=head?.nextElementSibling;if(!head||!grid)return;const html=groups.map(group=>`<section class="profile-content-group" data-profile-media="${group.type}"><div class="profile-group-title"><div><h2>${group.title}</h2></div></div>${group.categories.map(([key,label,description])=>{const shows=group.items.filter(show=>showCategory(show)===key),expanded=expandedProfileSections.has(`${group.type}:${key}`),preview=expanded?shows:shows.slice(0,6);return `<div class="section-head compact"><div><h3>${label}</h3><p class="muted">${description}</p></div>${shows.length>6?`<button class="text-btn" data-library-open="${key}" data-library-media="${group.type}" data-expanded="${expanded}" aria-expanded="${expanded}">${expanded?'Ver menos':'Ver todas'}</button>`:''}</div><section class="poster-grid profile-shelf">${preview.map(posterCard).join('')||'<div class="empty">No hay títulos en esta categoría.</div>'}</section>`}).join('')}</section>`).join('');head.insertAdjacentHTML('beforebegin',html);head.remove();grid.remove()}
 function syncProfileStats(){const shows=[...new Set([...Object.keys(state.watching),...state.watchlist.map(String)])].map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean),stats=app.querySelectorAll('.profile-head .stat strong');if(stats.length>=3){stats[1].textContent=String(shows.length);stats[2].textContent=String(shows.filter(show=>showCategory(show)==='completed').length)}}
+// One request per season, not per episode. Never infer which episodes were seen
+// from a legacy count or substitute a series average for a missing runtime.
+function watchPlan(library,shows){
+  const catalog=new Map(shows.map(show=>[String(show.id),show]));
+  const jobs=new Map();
+  let total=0,known=0,minutes=0;
+  for(const [id,value] of Object.entries(library.watching)){
+    const show=catalog.get(id);
+    const keys=new Set(library.watchedEpisodes?.[id]||[]);
+    const count=Math.max(keys.size,Array.isArray(value)?value.length:Number(value)||0);
+    if(!count)continue;
+    const movie=mediaType(show)==='movie';
+    total+=movie?1:count;
+    if(!show?.tmdbId||show.manual)continue;
+    if(movie){
+      if(Number.isInteger(show.runtime)&&show.runtime>0){known++;minutes+=show.runtime}
+      else jobs.set('/movie/'+Number(show.tmdbId),[0]);
+      continue;
+    }
+    for(const key of keys){
+      if(!/^\d+-[1-9]\d*$/.test(key))continue;
+      const [season,episode]=key.split('-').map(Number);
+      const path='/tv/'+Number(show.tmdbId)+'/season/'+season;
+      if(!jobs.has(path))jobs.set(path,[]);
+      jobs.get(path).push(episode);
+    }
+  }
+  return {total,known,minutes,jobs};
+}
+const durationRequests=new Map();
+let nextDurationFetch=0;
+async function fetchDurations(path,cacheKey,numbers){
+  const url=path+'?language=es-ES';
+  let data;
+  if(tmdbCache.has(url))data=await tmdbCache.get(url);
+  else {
+    const response=await apiFetch('./api.php?action=tmdb&path='+encodeURIComponent(url));
+    if(!response.ok)throw new Error('TMDB');
+    data=await response.json();
+  }
+  const values={};
+  if(path.startsWith('/movie/'))values[0]=data.runtime;
+  else for(const ep of data.episodes||[])values[ep.episode_number]=ep.runtime;
+  if(numbers.some(n=>!values[n])){
+    try{
+      const [base,season]=path.split('/season/');
+      const extra=await tmdb(base+'/durations');
+      if(!season)values[0]=extra.runtime||null;
+      else for(const ep of data.episodes||[]){
+        const [runtime,date]=extra.episodes?.[season+'-'+ep.episode_number]||[];
+        if(!values[ep.episode_number]&&runtime&&date&&date===ep.air_date)values[ep.episode_number]=runtime;
+      }
+    }catch{/* Keep the confirmed TMDB runtimes if the second source is unavailable. */}
+  }
+  try{localStorage.setItem(cacheKey,JSON.stringify({time:Date.now(),values}))}catch{}
+  return values;
+}
+async function updateWatchTime(){
+  const target=app.querySelector('[data-watch-time]');
+  if(!target)return;
+  const detail=app.querySelector('[data-watch-detail]');
+  const plan=watchPlan(state,SHOWS),pending=[];
+  function add(numbers,values){
+    for(const number of numbers){
+      const minutes=values[number];
+      if(Number.isInteger(minutes)&&minutes>0){plan.minutes+=minutes;plan.known++}
+    }
+  }
+  for(const [path,numbers] of plan.jobs){
+    const key='maraton-runtime-v2:'+currentUser.id+':'+path;
+    let cached;
+    try{cached=JSON.parse(localStorage.getItem(key))}catch{}
+    if(cached?.values&&Date.now()-cached.time<86400000&&numbers.every(n=>n in cached.values))add(numbers,cached.values);
+    else pending.push({path,numbers,key});
+  }
+  function paint(remaining){
+    const {minutes,total,known}=plan;
+    target.closest('.metric-card').hidden=!!total&&!known&&!remaining;
+    target.textContent=known||!total?profileDuration(minutes)+(remaining?'…':''):'Calculando…';
+    detail.hidden=minutes<1440;
+    detail.textContent=detail.hidden?'':'Equivale a '+Math.floor(minutes/60).toLocaleString('es-ES',{useGrouping:true})+' horas'+(minutes%60?' y '+minutes%60+' minutos':'');
+  }
+  paint(pending.length);
+  let failures=0;
+  for(const [index,{path,numbers,key}] of pending.entries()){
+    const delay=nextDurationFetch-Date.now();
+    if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+    if(!target.isConnected)return;
+    if(!durationRequests.has(key)){
+      nextDurationFetch=Date.now()+650;
+      durationRequests.set(key,fetchDurations(path,key,numbers).finally(()=>durationRequests.delete(key)));
+    }
+    try{add(numbers,await durationRequests.get(key));failures=0}
+    catch{failures++}
+    if(failures>=3){paint(0);return}
+    paint(pending.length-index-1);
+  }
+}
 function profileDuration(minutes){
   let rest=Math.max(0,Math.floor(minutes));
   const parts=[];
@@ -178,7 +276,7 @@ function profileDuration(minutes){
   return parts.length?new Intl.ListFormat('es').format(parts):'0 minutos';
 }
 function profileExtras(){
-  if(currentView==='profile')groupProfileOverview();
+  if(currentView==='profile'){groupProfileOverview();updateWatchTime()}
   if(currentUser?.isAdmin&&currentView==='profile')app.insertAdjacentHTML('afterbegin','<section class="settings-card admin-shortcut"><div><p class="eyebrow">Solo administración</p><h2>Tu panel de control</h2></div><button class="btn secondary" data-action="admin-accounts">Ver cuentas registradas</button></section>');
   if(currentView==='profile-edit')app.querySelector('#profileForm')?.insertAdjacentHTML('afterend',`<details class="settings-card"><summary>Cambiar contraseña</summary><form id="changePasswordForm" class="profile-form"><p>Al cambiarla se cerrarán las sesiones de los demás dispositivos.</p><label>Contraseña actual<input type="password" name="currentPassword" autocomplete="current-password" required></label><label>Nueva contraseña<input type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="72" required></label><label>Repite la nueva contraseña<input type="password" name="confirmNewPassword" autocomplete="new-password" minlength="8" maxlength="72" required></label><p role="status" data-password-message></p><button class="btn" type="submit">Guardar nueva contraseña</button></form></details>`);
 }
