@@ -110,6 +110,14 @@ const { chromium } = require('playwright');
     await page.locator('.bottom-nav [data-view="profile"]').click();
     assert.equal(await page.locator('#profileTheme').count(),0);
     assert.equal(await page.locator('.profile-head .stats').count(),0);
+    assert.equal(await page.evaluate(()=>profileDuration(6285*60)),'8 meses, 21 días y 21 horas');
+    assert.equal(await page.evaluate(()=>profileDuration(45)),'45 minutos');
+    assert.deepEqual(await page.locator('.profile-overview h2,.profile-group-title h2').allTextContents(),['Tu actividad','Estado de tus títulos','Mis series','Mis películas']);
+    for(const width of [375,1280]){
+      await page.setViewportSize({width,height:800});
+      const [a,b,c]=await page.evaluate(()=>['.profile-copy h1','.profile-activity h2','.overview-genres h3'].map(s=>parseFloat(getComputedStyle(document.querySelector(s)).fontSize)));
+      assert.ok(a>b&&b>c);
+    }
     await page.locator('.profile-head [data-action="toggle-profile-edit"]').click();
     await page.locator('#profileTheme').selectOption('dark');
     await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');

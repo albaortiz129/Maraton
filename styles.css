@@ -527,6 +527,21 @@ select:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent);
   .token-row input { flex-basis: 100%; }
   .profile-group-title h2 { font-size: 22px; }
 }
+.profile-head .profile-copy h1 { font-size:clamp(27px,3vw,34px); line-height:1.15; margin:0 0 5px; overflow-wrap:anywhere; letter-spacing:-.03em; }
+.profile-overview > .settings-card > h2, .profile-content-group .profile-group-title h2, .admin-shortcut h2 {
+  font-size:clamp(21px,2.2vw,24px); line-height:1.25; letter-spacing:-.025em; margin:0;
+}
+.profile-overview > .settings-card > h2 { margin-bottom:18px; }
+.profile-content-group .section-head h3, .profile-overview .overview-genres h3 { font-size:17px; line-height:1.35; margin:0 0 6px; }
+.profile-activity .profile-dashboard { margin:0; gap:16px; }
+.profile-activity .profile-dashboard .metric-card {
+  display:grid; gap:6px; padding:16px 18px; background:var(--surface-2); border-radius:16px; text-align:left;
+}
+.profile-activity .metric-card strong { font-size:clamp(18px,2vw,21px); color:var(--text); line-height:1.35; text-wrap:balance; letter-spacing:-.02em; }
+.profile-activity .metric-card small { font-size:13px; color:var(--muted); }
+.profile-activity .overview-stats { margin:0; grid-template-columns:1.45fr 1fr 1fr; gap:8px; align-items:start; }
+.profile-activity .overview-stats .stat strong { font-size:20px; }
+.profile-activity .overview-stats .stat span { font-size:12px; text-transform:none; letter-spacing:0; line-height:1.35; overflow-wrap:anywhere; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
