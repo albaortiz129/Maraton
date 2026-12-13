@@ -35,14 +35,14 @@ No abras el puerto 4173 ni el puerto 80 del contenedor de Maratón directamente.
 Detén Maratón antes de copiar la base:
 
 ```powershell
-cd C:\Users\Alba\Documents\GitHub\Maraton
+cd C:\ruta\Maraton
 docker compose down
 ```
 
 Sube la carpeta completa. Sustituye la ruta de la clave y la IP:
 
 ```powershell
-scp -i "C:\ruta\oracle-ssh.key" -r "C:\Users\Alba\Documents\GitHub\Maraton" opc@IP_PUBLICA:~/
+scp -i "C:\ruta\oracle-ssh.key" -r "C:\ruta\Maraton" opc@IP_PUBLICA:~/
 ```
 
 La carpeta `data` incluye la cuenta, el progreso, la base SQLite y la clave que cifra el token de TMDB.

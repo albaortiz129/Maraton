@@ -237,6 +237,7 @@ h1,h2,h3 { text-wrap:balance; }.section-head h1 { font-size:clamp(36px,5vw,60px)
 .brand-mark { flex: 0 0 34px; padding: 0; letter-spacing: 0; line-height: 1; text-align: center; }
 .brand > span:last-child { display: block; line-height: 1; }
 .search-icon { width: 20px; height: 20px; flex: 0 0 20px; color: var(--muted); }
+.profile-form label[hidden] { display:none; }
 .profile-editor { max-width: 720px; margin-inline: auto; }
 .avatar-actions { gap: 16px; }
 .profile-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-left:auto; }

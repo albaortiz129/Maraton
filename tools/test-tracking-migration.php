@@ -37,4 +37,5 @@ register_shutdown_function(static function () use ($database, $directory): void 
 
 putenv('MARATON_DATA_DIR='.$directory);
 $_GET['action'] = 'health';
+$_SERVER['REQUEST_METHOD'] = 'GET';
 require dirname(__DIR__).DIRECTORY_SEPARATOR.'api.php';

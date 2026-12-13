@@ -7,18 +7,21 @@ import subprocess
 import sys
 import tempfile
 
-root = Path('/home/opc/Maraton')
+root = Path(__file__).resolve().parents[1]
 env_file = root / '.env.oracle'
 try:
     data = json.load(sys.stdin)
+    email = data['email'].strip()
+    if not re.fullmatch(r'[a-zA-Z0-9._+-]+@gmail\.com', email, re.I):
+        raise ValueError('Correo no válido')
     password = ''.join(str(data['password']).split())
     if not re.fullmatch(r'[a-zA-Z]{16}', password):
         raise ValueError('La contraseña de aplicación debe tener 16 letras.')
     values = {
         'MARATON_SMTP_HOST': 'smtp.gmail.com',
         'MARATON_SMTP_PORT': '465',
-        'MARATON_SMTP_USER': 'alba.ortiz129@gmail.com',
-        'MARATON_SMTP_FROM': 'alba.ortiz129@gmail.com',
+        'MARATON_SMTP_USER': email,
+        'MARATON_SMTP_FROM': email,
         'MARATON_SMTP_PASSWORD': password,
     }
     # Check authentication without sending any email or changing configuration.
