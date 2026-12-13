@@ -79,7 +79,7 @@ function out(array $value,int $code=200):never { http_response_code($code);echo 
 function body():array { if((int)($_SERVER['CONTENT_LENGTH']??0)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$raw=file_get_contents('php://input',false,null,0,2097153)?:'{}';if(strlen($raw)>2097152)out(['error'=>'La solicitud es demasiado grande'],413);$value=json_decode($raw,true);if(!is_array($value))out(['error'=>'JSON no válido'],400);if(!empty($_SESSION['user_id']))enforceWriteBudget($GLOBALS['db'],userId(),$value);return $value; }
 function clientIp():string { return safeClientIp(); }
 function userId():int { global $db;if(empty($_SESSION['user_id']))out(['error'=>'Debes iniciar sesión'],401);$uid=(int)$_SESSION['user_id'];$query=$db->prepare('SELECT auth_version FROM users WHERE id=? AND suspended=0');$query->execute([$uid]);$version=$query->fetchColumn();if($version===false)out(['error'=>'Debes iniciar sesión'],401);if((int)($_SESSION['auth_version']??0)!==(int)$version){$_SESSION=[];session_destroy();out(['error'=>'Tu sesión ha caducado'],401);}return $uid; }
-function cleanUser(array $user):array { return ['id'=>(int)$user['id'],'name'=>$user['name'],'username'=>$user['username'],'email'=>(string)($user['email']??''),'isAdmin'=>isAccountAdmin((int)$user['id'])]; }
+function cleanUser(array $user):array { global $db;return ['id'=>(int)$user['id'],'name'=>$user['name'],'username'=>$user['username'],'email'=>(string)($user['email']??''),'isAdmin'=>isAccountAdmin($db,(int)$user['id'])]; }
 function csrfToken():string { if(empty($_SESSION['csrf']))$_SESSION['csrf']=bin2hex(random_bytes(32));return $_SESSION['csrf']; }
 function requireCsrf():void { $given=(string)($_SERVER['HTTP_X_CSRF_TOKEN']??'');if($given===''||!hash_equals(csrfToken(),$given))out(['error'=>'Solicitud no autorizada'],403); }
 function consumeActionLimit(PDO $db,string $key,int $limit,int $window):void { atomicActionLimit($db,$key,$limit,$window); }
@@ -168,10 +168,35 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
   }
 }
 avatarRoute($db,$action);
+if(in_array($action,['report_bug','admin_bugs','resolve_bug'],true)){
+  $uid=userId();
+  requireCsrf();
+  if($action!=='report_bug'&&!isAccountAdmin($db,$uid))out(['error'=>'Acceso reservado a administración'],403);
+  if($_SERVER['REQUEST_METHOD']!==($action==='admin_bugs'?'GET':'POST'))out(['error'=>'Método no permitido'],405);
+  $db->exec('CREATE TABLE IF NOT EXISTS bug_reports(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message TEXT NOT NULL, created_at TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0)');
+  if($action==='admin_bugs'){
+    $rows=$db->query('SELECT id,user_id,message,created_at FROM bug_reports WHERE resolved=0 ORDER BY id LIMIT 50');
+    out(['reports'=>$rows->fetchAll(PDO::FETCH_ASSOC)]);
+  }
+  $input=body();
+  if($action==='resolve_bug'){
+    $query=$db->prepare('UPDATE bug_reports SET resolved=1 WHERE id=?');
+    $query->execute([(int)($input['id']??0)]);
+    out(['ok'=>true]);
+  }
+  $message=is_string($input['message']??null)?trim($input['message']):'';
+  if(mb_strlen($message)<10||mb_strlen($message)>1500)out(['error'=>'Escribe entre 10 y 1500 caracteres.'],422);
+  consumeActionLimit($db,'report-bug:'.$uid,5,3600);
+  $query=$db->prepare('INSERT INTO bug_reports(user_id,message,created_at) VALUES(?,?,?)');
+  $query->execute([$uid,$message,gmdate('c')]);
+  out(['ok'=>true]);
+}
 if($action==='admin_accounts')serveAdminAccounts($db);
 if($action==='admin_manage')manageAccount($db);
 if($action==='unlock_registration'&&$_SERVER['REQUEST_METHOD']==='POST'){
-  if(!isAccountAdmin(userId()))out(['error'=>'Acceso reservado a administración'],403);
+  if(!isAccountAdmin($db,userId()))out(['error'=>'Acceso reservado a administración'],403);
   requireCsrf();consumeActionLimit($db,'admin-unlock:'.userId(),5,3600);
   $db->exec("DELETE FROM action_attempts WHERE client_key='signup-burst' OR client_key GLOB 'signup-fail:*'");
   out(['ok'=>true]);

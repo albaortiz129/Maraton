@@ -1,8 +1,10 @@
 <?php
 declare(strict_types=1);
-function isAccountAdmin(int $uid):bool {
+function isAccountAdmin(PDO $db,int $uid):bool {
     $configured=trim((string)getenv('MARATON_ADMIN_USER_ID'));
-    return preg_match('/^[1-9][0-9]*$/D',$configured)===1&&(string)$uid===$configured;
+    // The deployment setting can disable access, but cannot delegate ownership.
+    if($configured!=='1'||$uid!==1)return false;
+    return (bool)$db->query("SELECT 1 FROM users WHERE id=1 AND username='mooncat' COLLATE NOCASE AND suspended=0")->fetchColumn();
 }
 function csvSafeCell(string $value):string {
     // Prevent spreadsheet formula execution, including leading whitespace.
@@ -10,7 +12,7 @@ function csvSafeCell(string $value):string {
 }
 function manageAccount(PDO $db):never {
     $admin=userId();
-    if(!isAccountAdmin($admin))out(['error'=>'Acceso reservado a administración'],403);
+    if(!isAccountAdmin($db,$admin))out(['error'=>'Acceso reservado a administración'],403);
     if($_SERVER['REQUEST_METHOD']!=='POST')out(['error'=>'Método no permitido'],405);
     requireCsrf();
     consumeActionLimit($db,'admin-manage:'.$admin,10,900);
@@ -44,7 +46,7 @@ function manageAccount(PDO $db):never {
 }
 function serveAdminAccounts(PDO $db):never {
     $uid=userId();
-    if(!isAccountAdmin($uid))out(['error'=>'Acceso reservado a administración'],403);
+    if(!isAccountAdmin($db,$uid))out(['error'=>'Acceso reservado a administración'],403);
     if($_SERVER['REQUEST_METHOD']!=='GET')out(['error'=>'Método no permitido'],405);
     requireCsrf();consumeActionLimit($db,'admin-accounts:'.$uid,30,60);
     $search=mb_substr(trim((string)($_GET['q']??'')),0,100);

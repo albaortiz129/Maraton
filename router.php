@@ -8,6 +8,6 @@ header('X-Frame-Options: DENY');
 header('Referrer-Policy: strict-origin-when-cross-origin');
 header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
 header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://image.tmdb.org data:; connect-src 'self' https://api.themoviedb.org; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
-if(in_array($path,['/api.php','/app.js','/styles.css','/icon.svg','/manifest.webmanifest','/sw.js','/index.html'],true))return false;
+if(in_array($path,['/api.php','/app.js','/styles.css','/icon.svg','/icon-180.png','/icon-192.png','/icon-512.png','/manifest.webmanifest','/sw.js','/index.html'],true))return false;
 if($path!=='/'){http_response_code(404);exit;}
 require __DIR__.'/index.html';
