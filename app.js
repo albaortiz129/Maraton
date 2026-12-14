@@ -22,7 +22,7 @@ async function persistEpisodeRow(id,season,episode,watched){const response=await
 async function persistEpisodeBatch(id,episodes){const response=await apiFetch('./api.php?action=episodes_bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showId:Number(id),episodes,show:showPayload(id)})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudieron guardar los episodios');return result}
 const serverSnapshot=()=>{const used=new Set([...Object.keys(state.watching).map(Number),...state.watchlist.map(Number)]);return{state,catalog:SHOWS.filter(show=>used.has(Number(show.id))&&(show.tmdbId||show.manual===true))}};
 const backupKey=()=>currentUser?`maraton-backup-user-${Number(currentUser.id)}`:'';
-const writeLocalBackup=(savedAt=Date.now())=>{const key=backupKey();if(!key)return;const snapshot=serverSnapshot(),catalog=snapshot.catalog.map(show=>{const{seasonEpisodeNumbers,...compact}=show;return compact}),backup={savedAt,state:snapshot.state,catalog};try{localStorage.setItem(key,JSON.stringify(backup))}catch{try{localStorage.setItem(key,JSON.stringify({savedAt,state:snapshot.state,catalog:[]}))}catch{try{localStorage.removeItem(key)}catch{}}}};
+const writeLocalBackup=(savedAt=Date.now())=>{const key=backupKey();if(!key)return;scheduleWatchTime();const snapshot=serverSnapshot(),catalog=snapshot.catalog.map(show=>{const{seasonEpisodeNumbers,...compact}=show;return compact}),backup={savedAt,state:snapshot.state,catalog};try{localStorage.setItem(key,JSON.stringify(backup))}catch{try{localStorage.setItem(key,JSON.stringify({savedAt,state:snapshot.state,catalog:[]}))}catch{try{localStorage.removeItem(key)}catch{}}}};
 const readLocalBackup=()=>{const key=backupKey();if(!key)return null;try{const value=JSON.parse(localStorage.getItem(key)||'null');return value&&typeof value==='object'?value:null}catch{return null}};
 const activityScore=value=>{if(!value||typeof value!=='object')return 0;return Object.keys(value.watching||{}).length+(value.watchlist||[]).length+Object.values(value.watchedEpisodes||{}).reduce((sum,items)=>sum+(Array.isArray(items)?items.length:0),0)};
 const persistServer=()=>{const revision=++saveRevision,snapshot=JSON.stringify(serverSnapshot());saveInFlight=saveInFlight.catch(()=>{}).then(async()=>{const response=await apiFetch('./api.php?action=data',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:snapshot}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo guardar');lastSavedRevision=revision;if(revision===saveRevision)writeLocalBackup(Date.parse(result.savedAt)||Date.now());return result}).catch(error=>{showToast(`Error al guardar: ${error.message}`);throw error});return saveInFlight};
@@ -225,11 +225,27 @@ async function fetchDurations(path,cacheKey,numbers){
   try{localStorage.setItem(cacheKey,JSON.stringify({time:Date.now(),values}))}catch{}
   return values;
 }
-async function updateWatchTime(){
-  const target=app.querySelector('[data-watch-time]');
-  if(!target)return;
-  const detail=app.querySelector('[data-watch-detail]');
-  const plan=watchPlan(state,SHOWS),pending=[];
+let watchTask=null,watchTimer;
+function scheduleWatchTime(){
+  clearTimeout(watchTimer);
+  watchTimer=setTimeout(()=>{if(currentUser)updateWatchTime()},250);
+}
+function updateWatchTime(){
+  clearTimeout(watchTimer);
+  const plan=watchPlan(state,SHOWS);
+  const signature=JSON.stringify([currentUser.id,plan.total,plan.known,plan.minutes,[...plan.jobs]]);
+  if(watchTask?.signature===signature){
+    const card=app.querySelector('[data-watch-time]')?.closest('.metric-card');
+    if(card)card.hidden=true;
+    return watchTask.promise;
+  }
+  const task={signature,owner:currentUser.id};
+  watchTask=task;
+  task.promise=calculateWatchTime(plan,task).finally(()=>{if(watchTask===task)watchTask=null});
+  return task.promise;
+}
+async function calculateWatchTime(plan,task){
+  const pending=[];
   function add(numbers,values){
     for(const number of numbers){
       const minutes=values[number];
@@ -237,7 +253,7 @@ async function updateWatchTime(){
     }
   }
   for(const [path,numbers] of plan.jobs){
-    const key='maraton-runtime-v2:'+currentUser.id+':'+path;
+    const key='maraton-runtime-v2:'+task.owner+':'+path;
     let cached;
     try{cached=JSON.parse(localStorage.getItem(key))}catch{}
     // Known runtimes remain usable; retry missing metadata after a day.
@@ -245,14 +261,14 @@ async function updateWatchTime(){
     else pending.push({path,numbers,key});
   }
   if(pending.length){
-    target.textContent='Calculando…';
-    detail.hidden=true;
+    const card=app.querySelector('[data-watch-time]')?.closest('.metric-card');
+    if(card)card.hidden=true;
   }
   let failures=0;
   for(const {path,numbers,key} of pending){
     const delay=nextDurationFetch-Date.now();
     if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
-    if(!target.isConnected)return;
+    if(watchTask!==task||currentUser?.id!==task.owner)return;
     if(!durationRequests.has(key)){
       nextDurationFetch=Date.now()+650;
       durationRequests.set(key,fetchDurations(path,key,numbers).finally(()=>durationRequests.delete(key)));
@@ -261,7 +277,10 @@ async function updateWatchTime(){
     catch{failures++}
     if(failures>=3)break;
   }
-  if(!target.isConnected)return;
+  if(watchTask!==task||currentUser?.id!==task.owner)return;
+  const target=app.querySelector('[data-watch-time]');
+  if(!target)return;
+  const detail=app.querySelector('[data-watch-detail]');
   const {minutes,total,known}=plan;
   target.closest('.metric-card').hidden=!!total&&!known;
   target.textContent=profileDuration(minutes);
