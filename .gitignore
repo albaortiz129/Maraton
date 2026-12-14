@@ -1,21 +1,55 @@
+# Datos privados y copias de Maratón
 /data/
-node_modules/
-**/.env
-**/.env.*
+/backups/
+/daily-backups/
+/deployment-backups/
+/sessions/
+sess_*
 *.sqlite*
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sql
+*.sql.gz
+*.dump
+*.csv
+maraton-copia*.json
+
+# Credenciales locales (las plantillas sí se publican)
+**/.env
+**/.env.*
+!/.env.example
+!/.env.oracle.example
+.secret-key
+.secret-key.*
 *.pem
 *.key
 *.pfx
+*.p12
+id_rsa
+id_ed25519
+
+# Estado privado del bot y del monitor
+telegram-state.json
+telegram-state.json.*
+telegram.lock
+maraton-monitor.json
+maraton-monitor.json.*
+
+# Registros y archivos comprimidos
 *.log
 *.bak
 *.zip
 *.tar.gz
+*.tgz
 *.hbk
-*.csv
-maraton-copia*.json
+
+# Entorno de desarrollo
+node_modules/
 __pycache__/
+.venv/
+.DS_Store
+Thumbs.db
 /.agents/
 /.codex/
-!/.env.example
-!/.env.oracle.example
