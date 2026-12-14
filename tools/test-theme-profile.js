@@ -129,12 +129,20 @@ const { chromium } = require('playwright');
       try{
         state={watching:{1:1,2:4,3:0},watchedEpisodes:{1:['1-1'],2:['2-1','2-2','2-4','2-1','2-5']}};
         SHOWS=[{id:1,contentType:'movie',tmdbId:98765},{id:2,tmdbId:98766},{id:3,contentType:'movie',runtime:100,tmdbId:123}];
+        const label=app.querySelector('[data-watch-time]'),displayed=[];
+        const observer=new MutationObserver(()=>displayed.push(label.textContent));
+        observer.observe(label,{childList:true});
         await updateWatchTime();
-        return [app.querySelector('[data-watch-time]').textContent,app.querySelector('[data-watch-progress]')];
+        observer.disconnect();
+        label.textContent='';
+        const cached=updateWatchTime(),instant=label.textContent;
+        await cached;
+        return [instant,app.querySelector('[data-watch-progress]'),displayed];
       }finally{state=previous;SHOWS=shows;await updateWatchTime()}
     });
     assert.equal(timeResult[0],'3 horas y 40 minutos');
     assert.equal(timeResult[1],null);
+    assert.deepEqual(timeResult[2],['Calculando…','3 horas y 40 minutos']);
     await page.unroute('**/api.php?action=tmdb&path=*');
     assert.deepEqual(await page.locator('.profile-overview h2,.profile-group-title h2').allTextContents(),['Tu actividad','Estado de tus títulos','Mis series','Mis películas']);
     for(const width of [375,1280]){

@@ -221,6 +221,7 @@ async function fetchDurations(path,cacheKey,numbers){
       }
     }catch{/* Keep the confirmed TMDB runtimes if the second source is unavailable. */}
   }
+  for(const n of numbers)values[n]??=null;
   try{localStorage.setItem(cacheKey,JSON.stringify({time:Date.now(),values}))}catch{}
   return values;
 }
@@ -239,19 +240,16 @@ async function updateWatchTime(){
     const key='maraton-runtime-v2:'+currentUser.id+':'+path;
     let cached;
     try{cached=JSON.parse(localStorage.getItem(key))}catch{}
-    if(cached?.values&&Date.now()-cached.time<86400000&&numbers.every(n=>n in cached.values))add(numbers,cached.values);
+    // Known runtimes remain usable; retry missing metadata after a day.
+    if(cached?.values&&numbers.every(n=>cached.values[n]>0||(n in cached.values&&Date.now()-cached.time<86400000)))add(numbers,cached.values);
     else pending.push({path,numbers,key});
   }
-  function paint(remaining){
-    const {minutes,total,known}=plan;
-    target.closest('.metric-card').hidden=!!total&&!known&&!remaining;
-    target.textContent=known||!total?profileDuration(minutes)+(remaining?'…':''):'Calculando…';
-    detail.hidden=minutes<1440;
-    detail.textContent=detail.hidden?'':'Equivale a '+Math.floor(minutes/60).toLocaleString('es-ES',{useGrouping:true})+' horas'+(minutes%60?' y '+minutes%60+' minutos':'');
+  if(pending.length){
+    target.textContent='Calculando…';
+    detail.hidden=true;
   }
-  paint(pending.length);
   let failures=0;
-  for(const [index,{path,numbers,key}] of pending.entries()){
+  for(const {path,numbers,key} of pending){
     const delay=nextDurationFetch-Date.now();
     if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
     if(!target.isConnected)return;
@@ -261,9 +259,14 @@ async function updateWatchTime(){
     }
     try{add(numbers,await durationRequests.get(key));failures=0}
     catch{failures++}
-    if(failures>=3){paint(0);return}
-    paint(pending.length-index-1);
+    if(failures>=3)break;
   }
+  if(!target.isConnected)return;
+  const {minutes,total,known}=plan;
+  target.closest('.metric-card').hidden=!!total&&!known;
+  target.textContent=profileDuration(minutes);
+  detail.hidden=minutes<1440;
+  detail.textContent=detail.hidden?'':'Equivale a '+Math.floor(minutes/60).toLocaleString('es-ES',{useGrouping:true})+' horas'+(minutes%60?' y '+minutes%60+' minutos':'');
 }
 function profileDuration(minutes){
   let rest=Math.max(0,Math.floor(minutes));
