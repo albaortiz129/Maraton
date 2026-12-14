@@ -124,30 +124,56 @@ const { chromium } = require('playwright');
       ]}});
       return route.continue();
     });
-    const timeResult=await page.evaluate(async()=>{
-      const previous=state,shows=SHOWS;
-      try{
-        state={watching:{1:1,2:4,3:0},watchedEpisodes:{1:['1-1'],2:['2-1','2-2','2-4','2-1','2-5']}};
-        SHOWS=[{id:1,contentType:'movie',tmdbId:98765},{id:2,tmdbId:98766},{id:3,contentType:'movie',runtime:100,tmdbId:123}];
-        const label=app.querySelector('[data-watch-time]'),displayed=[];
-        const observer=new MutationObserver(()=>displayed.push(label.textContent));
-        observer.observe(label,{childList:true});
-        const card=label.closest('.metric-card'),parent=card.parentNode;
-        card.remove();
-        const background=updateWatchTime();
-        parent.prepend(card);
-        if(updateWatchTime()!==background||!card.hidden)throw new Error('Pending duration not shared');
-        await background;
-        observer.disconnect();
-        label.textContent='';
-        const cached=updateWatchTime(),instant=label.textContent;
-        await cached;
-        return [instant,app.querySelector('[data-watch-progress]'),displayed];
-      }finally{state=previous;SHOWS=shows;await updateWatchTime()}
+    const mark=async(showId,season,episode,watched)=>assert.equal((await first.request.post(endpoint+'episode',{headers:headersAdmin,data:{showId,season,episode,watched}})).status(),200);
+    const total=async(ctx=first)=>(await(await ctx.request.get(endpoint+'watch_time')).json()).minutes;
+    await mark(1,1,1,true);
+    for(const n of [1,2,4,5,1])await mark(2,2,n,true);
+    await page.evaluate(async()=>{
+      const shows=SHOWS;
+      SHOWS=[{id:1,contentType:'movie',tmdbId:98765},{id:2,tmdbId:98766}];
+      try{await updateWatchTime()}finally{SHOWS=shows}
     });
-    assert.equal(timeResult[0],'3 horas y 40 minutos');
-    assert.equal(timeResult[1],null);
-    assert.deepEqual(timeResult[2],['3 horas y 40 minutos']);
+    assert.equal(await page.locator('[data-watch-time]').textContent(),'3 horas y 40 minutos');
+    assert.equal(await total(),220);
+    const savedTime=(await(await first.request.get(endpoint+'data')).json()).watchTime;
+    assert.deepEqual(savedTime,{minutes:220,pending:1,missing:[[2,2,5]]});
+    assert.equal(await page.locator('[data-watch-time]').evaluate(el=>el.previousElementSibling.textContent),'Tiempo mínimo confirmado');
+    assert.equal(await total(second),0);
+    await mark(2,2,1,false);
+    assert.equal(await total(),199);
+    await mark(2,2,1,true);
+    await mark(2,2,1,true);
+    assert.equal(await total(),220);
+    await mark(1,1,1,false);
+    assert.equal(await total(),101);
+    for(const showId of [1,2])await first.request.post(endpoint+'show_delete',{headers:headersAdmin,data:{showId}});
+    assert.equal(await total(),0);
+    await page.unroute('**/api.php?action=tmdb&path=*');
+    // Large library: three failing seasons must not block a fourth or be saved as zero.
+    for(const start of [0,4190]){
+      const episodes=Array.from({length:4190},(_,i)=>Math.floor((i+start)/2095)+1+'-'+(i%2095+1));
+      const result=await first.request.post(endpoint+'episodes_bulk',{headers:headersAdmin,data:{showId:99,episodes}});
+      assert.equal(result.status(),200,await result.text());
+    }
+    let attempts=0;
+    await page.route('**/api.php?action=tmdb&path=*',route=>{
+      if(++attempts<=3)return route.fulfill({status:503,json:{}});
+      return route.fulfill({json:{episodes:Array.from({length:2095},(_,i)=>({episode_number:i+1,runtime:21}))}});
+    });
+    const calculate=()=>page.evaluate(async()=>{
+      const previous=SHOWS;
+      SHOWS=[{id:99,tmdbId:99991}];
+      try{await updateWatchTime()}finally{SHOWS=previous}
+    });
+    await calculate();
+    assert.equal(await total(),2095*21);
+    await calculate();
+    assert.equal(await total(),8380*21);
+    await calculate();
+    assert.equal(attempts,7);
+    assert.equal(await total(second),0);
+    await first.request.post(endpoint+'show_delete',{headers:headersAdmin,data:{showId:99}});
+    assert.equal(await total(),0);
     await page.unroute('**/api.php?action=tmdb&path=*');
     assert.deepEqual(await page.locator('.profile-overview h2,.profile-group-title h2').allTextContents(),['Tu actividad','Estado de tus títulos','Mis series','Mis películas']);
     for(const width of [375,1280]){

@@ -68,6 +68,65 @@ if(!in_array('theme',$profileColumns,true))$db->exec('ALTER TABLE user_profiles 
 if(!in_array('email',$userColumns,true))$db->exec('ALTER TABLE users ADD COLUMN email TEXT');
 if(!in_array('suspended',$userColumns,true))$db->exec('ALTER TABLE users ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0');
 $db->exec('CREATE TABLE IF NOT EXISTS admin_events(id INTEGER PRIMARY KEY, actor INTEGER NOT NULL, target INTEGER NOT NULL, operation TEXT NOT NULL, created_at TEXT NOT NULL)');
+$db->exec(<<<'SQL'
+CREATE TABLE IF NOT EXISTS watch_totals(
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ minutes INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS watch_minutes(
+ user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+ show_id INTEGER, season INTEGER, episode INTEGER, minutes INTEGER NOT NULL,
+ PRIMARY KEY(user_id,show_id,season,episode)
+);
+CREATE TABLE IF NOT EXISTS watch_time_verified(
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS time_mark AFTER INSERT ON watched_episodes BEGIN
+ UPDATE watch_totals SET minutes=minutes+COALESCE((SELECT minutes FROM watch_minutes
+  WHERE user_id=NEW.user_id AND show_id=NEW.show_id AND season=NEW.season AND episode=NEW.episode),0),
+ pending=pending+NOT EXISTS(SELECT 1 FROM watch_minutes WHERE user_id=NEW.user_id AND show_id=NEW.show_id AND season=NEW.season AND episode=NEW.episode)
+ WHERE user_id=NEW.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS time_unmark AFTER DELETE ON watched_episodes BEGIN
+ UPDATE watch_totals SET minutes=minutes-COALESCE((SELECT minutes FROM watch_minutes
+  WHERE user_id=OLD.user_id AND show_id=OLD.show_id AND season=OLD.season AND episode=OLD.episode),0),
+ pending=pending-(NOT EXISTS(SELECT 1 FROM watch_minutes WHERE user_id=OLD.user_id AND show_id=OLD.show_id AND season=OLD.season AND episode=OLD.episode))
+ WHERE user_id=OLD.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS time_resolved AFTER INSERT ON watch_minutes BEGIN
+ UPDATE watch_totals SET minutes=minutes+NEW.minutes,pending=pending-1
+ WHERE user_id=NEW.user_id AND EXISTS(SELECT 1 FROM watched_episodes
+  WHERE user_id=NEW.user_id AND show_id=NEW.show_id AND season=NEW.season AND episode=NEW.episode);
+END;
+SQL);
+function prepareWatchTime(PDO $db,int $uid):void {
+  $check=$db->prepare('SELECT 1 FROM watch_time_verified WHERE user_id=?');
+  $check->execute([$uid]);
+  if($check->fetchColumn())return;
+  $db->beginTransaction();
+  try{
+    // Reconcile legacy subtotals once, retaining every watch mark and valid runtime.
+    $db->prepare('DELETE FROM watch_minutes WHERE user_id=? AND minutes<=0')->execute([$uid]);
+    $db->prepare('INSERT OR REPLACE INTO watch_totals(user_id,minutes,pending)
+      SELECT ?,COALESCE(SUM(m.minutes),0),COUNT(*)-COUNT(m.minutes)
+      FROM watched_episodes w LEFT JOIN watch_minutes m USING(user_id,show_id,season,episode)
+      WHERE w.user_id=?')->execute([$uid,$uid]);
+    $db->prepare('INSERT OR IGNORE INTO watch_time_verified VALUES(?)')->execute([$uid]);
+    $db->commit();
+  }catch(Throwable $e){$db->rollBack();throw $e;}
+}
+function watchSummary(PDO $db,int $uid,bool $includeMissing=true):array {
+  prepareWatchTime($db,$uid);
+  $read=$db->prepare('SELECT minutes,pending FROM watch_totals WHERE user_id=?');
+  $read->execute([$uid]);$row=$read->fetch(PDO::FETCH_ASSOC);
+  $row['missing']=[];
+  if($includeMissing&&$row['pending']>0){
+    $q=$db->prepare('SELECT w.show_id,w.season,w.episode FROM watched_episodes w LEFT JOIN watch_minutes m USING(user_id,show_id,season,episode) WHERE w.user_id=? AND m.minutes IS NULL ORDER BY w.show_id,w.season,w.episode');
+    $q->execute([$uid]);
+    while($item=$q->fetch(PDO::FETCH_NUM))$row['missing'][]=$item;
+  }
+  return $row;
+}
 if(!in_array('auth_version',$userColumns,true))$db->exec('ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1');
 $trackingColumns=array_column($db->query('PRAGMA table_info(show_tracking)')->fetchAll(PDO::FETCH_ASSOC),'name');
 if(!in_array('is_tracking',$trackingColumns,true))$db->exec('ALTER TABLE show_tracking ADD COLUMN is_tracking INTEGER NOT NULL DEFAULT 1');
@@ -174,7 +233,7 @@ function loadNormalized(PDO $db,int $uid):?array {
   $q=$db->prepare('SELECT * FROM show_tracking WHERE user_id=?');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row){$id=(string)$row['show_id'];if((int)$row['is_tracking']){$state['watching'][$id]=(int)$row['progress_count'];$state['showStatus'][$id]=$row['status'];}if((int)$row['in_watchlist'])$state['watchlist'][]=(int)$row['show_id'];if($row['rating']!==null)$state['ratings'][$id]=(int)$row['rating'];}
   $q=$db->prepare('SELECT show_id,season,episode FROM watched_episodes WHERE user_id=? ORDER BY season,episode');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row)$state['watchedEpisodes'][(string)$row['show_id']][]=$row['season'].'-'.$row['episode'];
   $q=$db->prepare('SELECT show_id,title,episode_label,watched_at FROM watch_history WHERE user_id=? ORDER BY id DESC LIMIT 200');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_ASSOC) as $row)$state['history'][]=['showId'=>(int)$row['show_id'],'title'=>$row['title'],'episode'=>$row['episode_label'],'at'=>$row['watched_at']];
-  $catalog=[];$q=$db->prepare('SELECT payload FROM saved_shows WHERE user_id=?');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_COLUMN) as $payload){$show=json_decode($payload,true);if(is_array($show))$catalog[]=$show;}$q=$db->prepare('SELECT tmdb_secret,updated_at FROM user_settings WHERE user_id=?');$q->execute([$uid]);$settings=$q->fetch(PDO::FETCH_ASSOC)?:['tmdb_secret'=>'','updated_at'=>$profile['updated_at']];return ['exists'=>true,'state'=>$state,'catalog'=>$catalog,'tmdbAvailable'=>trim((string)getenv('MARATON_TMDB_TOKEN'))!==''||$settings['tmdb_secret']!=='','savedAt'=>$settings['updated_at']];
+  $catalog=[];$q=$db->prepare('SELECT payload FROM saved_shows WHERE user_id=?');$q->execute([$uid]);foreach($q->fetchAll(PDO::FETCH_COLUMN) as $payload){$show=json_decode($payload,true);if(is_array($show))$catalog[]=$show;}$q=$db->prepare('SELECT tmdb_secret,updated_at FROM user_settings WHERE user_id=?');$q->execute([$uid]);$settings=$q->fetch(PDO::FETCH_ASSOC)?:['tmdb_secret'=>'','updated_at'=>$profile['updated_at']];return ['exists'=>true,'watchTime'=>watchSummary($db,$uid),'state'=>$state,'catalog'=>$catalog,'tmdbAvailable'=>trim((string)getenv('MARATON_TMDB_TOKEN'))!==''||$settings['tmdb_secret']!=='','savedAt'=>$settings['updated_at']];
 }
 
 $action=$_GET['action']??'data';
@@ -190,6 +249,25 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
   }
 }
 avatarRoute($db,$action);
+if($action==='watch_time'){
+  $uid=userId();
+  if($_SERVER['REQUEST_METHOD']==='POST'){
+    prepareWatchTime($db,$uid);
+    $rows=body()['rows']??null;
+    if(!is_array($rows)||count($rows)>1000)out(['error'=>'Duraciones no válidas'],422);
+    $insert=$db->prepare('INSERT OR IGNORE INTO watch_minutes(user_id,show_id,season,episode,minutes)
+      SELECT user_id,show_id,season,episode,? FROM watched_episodes WHERE user_id=? AND show_id=? AND season=? AND episode=?');
+    $db->beginTransaction();
+    try{
+      foreach($rows as $item){
+        if(!is_array($item)||!array_is_list($item)||count($item)!==4||count(array_filter($item,'is_int'))!==4||$item[3]<=0||$item[3]>14400)continue;
+        $insert->execute([$item[3],$uid,$item[0],$item[1],$item[2]]);
+      }
+      $db->commit();
+    }catch(Throwable $e){$db->rollBack();out(['error'=>'No se pudieron guardar las duraciones'],500);}
+  }
+  out(watchSummary($db,$uid,$_SERVER['REQUEST_METHOD']==='GET'));
+}
 if(in_array($action,['report_bug','admin_bugs','resolve_bug'],true)){
   $uid=userId();
   requireCsrf();

@@ -17,15 +17,15 @@ async function refreshSecurityContext(){const response=await fetch('./api.php?ac
 async function apiFetch(url,options={}){const makeOptions=()=>({...options,credentials:'same-origin',headers:{...(options.headers||{}),...(options.method&&options.method!=='GET'?{'X-CSRF-Token':csrfToken}:{})}});let response=await fetch(url,makeOptions());if(response.status!==403||!options.method||options.method==='GET')return response;const status=await refreshSecurityContext();if(!status.csrfToken)return response;return fetch(url,makeOptions())}
 const showPayload=id=>SHOWS.find(show=>show.id==id)||null;
 async function persistTrackRow(id){const show=showPayload(id),response=await apiFetch('./api.php?action=track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showId:Number(id),show,status:state.showStatus[id]||'watching',isTracking:Object.prototype.hasOwnProperty.call(state.watching,String(id)),inWatchlist:state.watchlist.includes(Number(id)),rating:state.ratings[id]??null})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo guardar la serie');return result}
-async function persistDeleteShow(id){const response=await apiFetch('./api.php?action=show_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showId:Number(id)})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo eliminar la serie');return result}
-async function persistEpisodeRow(id,season,episode,watched){const response=await apiFetch('./api.php?action=episode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showId:Number(id),season:Number(season),episode:Number(episode),watched,show:showPayload(id)})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo guardar el episodio');return result}
-async function persistEpisodeBatch(id,episodes){const response=await apiFetch('./api.php?action=episodes_bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showId:Number(id),episodes,show:showPayload(id)})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudieron guardar los episodios');return result}
+async function persistDeleteShow(id){const response=await apiFetch('./api.php?action=show_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showId:Number(id)})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo eliminar la serie');scheduleWatchTime();return result}
+async function persistEpisodeRow(id,season,episode,watched){const response=await apiFetch('./api.php?action=episode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showId:Number(id),season:Number(season),episode:Number(episode),watched,show:showPayload(id)})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo guardar el episodio');scheduleWatchTime();return result}
+async function persistEpisodeBatch(id,episodes){const response=await apiFetch('./api.php?action=episodes_bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({showId:Number(id),episodes,show:showPayload(id)})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudieron guardar los episodios');scheduleWatchTime();return result}
 const serverSnapshot=()=>{const used=new Set([...Object.keys(state.watching).map(Number),...state.watchlist.map(Number)]);return{state,catalog:SHOWS.filter(show=>used.has(Number(show.id))&&(show.tmdbId||show.manual===true))}};
 const backupKey=()=>currentUser?`maraton-backup-user-${Number(currentUser.id)}`:'';
-const writeLocalBackup=(savedAt=Date.now())=>{const key=backupKey();if(!key)return;scheduleWatchTime();const snapshot=serverSnapshot(),catalog=snapshot.catalog.map(show=>{const{seasonEpisodeNumbers,...compact}=show;return compact}),backup={savedAt,state:snapshot.state,catalog};try{localStorage.setItem(key,JSON.stringify(backup))}catch{try{localStorage.setItem(key,JSON.stringify({savedAt,state:snapshot.state,catalog:[]}))}catch{try{localStorage.removeItem(key)}catch{}}}};
+const writeLocalBackup=(savedAt=Date.now())=>{const key=backupKey();if(!key)return;const snapshot=serverSnapshot(),catalog=snapshot.catalog.map(show=>{const{seasonEpisodeNumbers,...compact}=show;return compact}),backup={savedAt,state:snapshot.state,catalog};try{localStorage.setItem(key,JSON.stringify(backup))}catch{try{localStorage.setItem(key,JSON.stringify({savedAt,state:snapshot.state,catalog:[]}))}catch{try{localStorage.removeItem(key)}catch{}}}};
 const readLocalBackup=()=>{const key=backupKey();if(!key)return null;try{const value=JSON.parse(localStorage.getItem(key)||'null');return value&&typeof value==='object'?value:null}catch{return null}};
 const activityScore=value=>{if(!value||typeof value!=='object')return 0;return Object.keys(value.watching||{}).length+(value.watchlist||[]).length+Object.values(value.watchedEpisodes||{}).reduce((sum,items)=>sum+(Array.isArray(items)?items.length:0),0)};
-const persistServer=()=>{const revision=++saveRevision,snapshot=JSON.stringify(serverSnapshot());saveInFlight=saveInFlight.catch(()=>{}).then(async()=>{const response=await apiFetch('./api.php?action=data',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:snapshot}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo guardar');lastSavedRevision=revision;if(revision===saveRevision)writeLocalBackup(Date.parse(result.savedAt)||Date.now());return result}).catch(error=>{showToast(`Error al guardar: ${error.message}`);throw error});return saveInFlight};
+const persistServer=()=>{const revision=++saveRevision,snapshot=JSON.stringify(serverSnapshot());saveInFlight=saveInFlight.catch(()=>{}).then(async()=>{const response=await apiFetch('./api.php?action=data',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:snapshot}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo guardar');lastSavedRevision=revision;if(revision===saveRevision)writeLocalBackup(Date.parse(result.savedAt)||Date.now());scheduleWatchTime();return result}).catch(error=>{showToast(`Error al guardar: ${error.message}`);throw error});return saveInFlight};
 const flushSave=()=>{clearTimeout(serverSaveTimer);serverSaveTimer=null;if(!serverSavePending)return saveInFlight;serverSavePending=false;return persistServer()};
 const save=()=>writeLocalBackup();
 async function persistProfile(email,currentPassword,name,bio,avatarColor){const response=await apiFetch('./api.php?action=profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,email,bio,avatarColor,currentPassword})}),result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'No se pudo guardar el perfil');return result}
@@ -167,35 +167,6 @@ const recommendationsShell=()=>`<div class="section-head"><div><h2>Recomendacion
 async function loadHomeRecommendations(){const target=document.querySelector('#homeRecommendations');if(!target||!tmdbToken||homeRecommendationsLoading)return;homeRecommendationsLoading=true;try{const used=new Set([...Object.keys(state.watching).map(Number),...state.watchlist.map(Number)]),seeds=state.history.map(item=>SHOWS.find(show=>show.id==item.showId)).filter(show=>show?.tmdbId).concat(SHOWS.filter(show=>used.has(Number(show.id))&&show.tmdbId)).filter((show,index,list)=>list.findIndex(item=>item.id===show.id)===index).slice(0,3),raw=[];for(const seed of seeds){const type=mediaType(seed),data=await tmdb(`/${type}/${seed.tmdbId}/recommendations?language=es-ES&page=1`);raw.push(...(data.results||[]).map(item=>({...item,media_type:type})));if(raw.length>=18)break}if(raw.length<8){const data=await tmdb('/trending/all/week?language=es-ES');raw.push(...(data.results||[]).filter(item=>item.media_type==='tv'||item.media_type==='movie'))}const seen=new Set(),items=raw.map(item=>fromTmdb(item,item.media_type==='movie'?'movie':'tv')).filter(show=>!used.has(Number(show.id))&&!seen.has(show.id)&&seen.add(show.id)).slice(0,12);storeShows(items);if(currentView==='home'&&document.querySelector('#homeRecommendations'))document.querySelector('#homeRecommendations').innerHTML=items.map(posterCard).join('')||'<div class="empty">No hay recomendaciones nuevas por ahora.</div>'}catch(error){if(currentView==='home'&&document.querySelector('#homeRecommendations'))document.querySelector('#homeRecommendations').innerHTML='<div class="empty">No se pudieron actualizar las recomendaciones.</div>'}finally{homeRecommendationsLoading=false}}
 function organizeProfile(){app.querySelectorAll('.profile-shelf').forEach(shelf=>{const head=shelf.previousElementSibling;shelf.remove();if(head?.matches('.section-head.compact'))head.remove()});const historyCard=[...app.querySelectorAll('.settings-card')].find(card=>card.querySelector('h2')?.textContent==='Historial');historyCard?.remove();const tracked=new Set([...Object.keys(state.watching),...state.watchlist.map(String)]),recent=[];state.history.forEach(item=>{const id=String(item.showId);if(tracked.has(id)&&!recent.includes(id))recent.push(id)});const ids=[...recent,...[...tracked].filter(id=>!recent.includes(id))],all=ids.map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean),series=all.filter(show=>mediaType(show)==='tv'),movies=all.filter(show=>mediaType(show)==='movie'),groups=[{type:'tv',title:'Mis series',description:'Tu seguimiento por capítulos',items:series,categories:[['watching','Viendo ahora','Series empezadas con capítulos pendientes'],['completed','Finalizadas','Series con todos los capítulos disponibles vistos'],['watchlist','Ver más tarde','Series que todavía no has empezado'],['dropped','Ya no sigo','Series que has dejado, conservando el progreso']]},{type:'movie',title:'Mis películas',description:'Películas pendientes y vistas',items:movies,categories:[['watchlist','Ver más tarde','Películas que tienes pendientes'],['completed','Vistas','Películas que ya has marcado como vistas']]}];const statusCard=[...app.querySelectorAll('.profile-section')].find(card=>card.querySelector('h2')?.textContent==='Estado de tus títulos'),statusList=statusCard?.querySelector('.status-list');if(statusList)statusList.innerHTML=`<div><span>Series</span><strong>${series.length}</strong></div><div><span>Películas</span><strong>${movies.length}</strong></div><div><span>Viendo ahora</span><strong>${series.filter(show=>showCategory(show)==='watching').length}</strong></div><div><span>Finalizados</span><strong>${all.filter(show=>showCategory(show)==='completed').length}</strong></div>`;const head=[...app.querySelectorAll('.section-head')].find(item=>item.querySelector('h2')?.textContent==='Mis títulos'),grid=head?.nextElementSibling;if(!head||!grid)return;const html=groups.map(group=>`<section class="profile-content-group" data-profile-media="${group.type}"><div class="profile-group-title"><div><h2>${group.title}</h2></div></div>${group.categories.map(([key,label,description])=>{const shows=group.items.filter(show=>showCategory(show)===key),expanded=expandedProfileSections.has(`${group.type}:${key}`),preview=expanded?shows:shows.slice(0,6);return `<div class="section-head compact"><div><h3>${label}</h3><p class="muted">${description}</p></div>${shows.length>6?`<button class="text-btn" data-library-open="${key}" data-library-media="${group.type}" data-expanded="${expanded}" aria-expanded="${expanded}">${expanded?'Ver menos':'Ver todas'}</button>`:''}</div><section class="poster-grid profile-shelf">${preview.map(posterCard).join('')||'<div class="empty">No hay títulos en esta categoría.</div>'}</section>`}).join('')}</section>`).join('');head.insertAdjacentHTML('beforebegin',html);head.remove();grid.remove()}
 function syncProfileStats(){const shows=[...new Set([...Object.keys(state.watching),...state.watchlist.map(String)])].map(id=>SHOWS.find(show=>show.id==id)).filter(Boolean),stats=app.querySelectorAll('.profile-head .stat strong');if(stats.length>=3){stats[1].textContent=String(shows.length);stats[2].textContent=String(shows.filter(show=>showCategory(show)==='completed').length)}}
-// One request per season, not per episode. Never infer which episodes were seen
-// from a legacy count or substitute a series average for a missing runtime.
-function watchPlan(library,shows){
-  const catalog=new Map(shows.map(show=>[String(show.id),show]));
-  const jobs=new Map();
-  let total=0,known=0,minutes=0;
-  for(const [id,value] of Object.entries(library.watching)){
-    const show=catalog.get(id);
-    const keys=new Set(library.watchedEpisodes?.[id]||[]);
-    const count=Math.max(keys.size,Array.isArray(value)?value.length:Number(value)||0);
-    if(!count)continue;
-    const movie=mediaType(show)==='movie';
-    total+=movie?1:count;
-    if(!show?.tmdbId||show.manual)continue;
-    if(movie){
-      if(Number.isInteger(show.runtime)&&show.runtime>0){known++;minutes+=show.runtime}
-      else jobs.set('/movie/'+Number(show.tmdbId),[0]);
-      continue;
-    }
-    for(const key of keys){
-      if(!/^\d+-[1-9]\d*$/.test(key))continue;
-      const [season,episode]=key.split('-').map(Number);
-      const path='/tv/'+Number(show.tmdbId)+'/season/'+season;
-      if(!jobs.has(path))jobs.set(path,[]);
-      jobs.get(path).push(episode);
-    }
-  }
-  return {total,known,minutes,jobs};
-}
 const durationRequests=new Map();
 let nextDurationFetch=0;
 async function fetchDurations(path,cacheKey,numbers){
@@ -219,73 +190,102 @@ async function fetchDurations(path,cacheKey,numbers){
         const [runtime,date]=extra.episodes?.[season+'-'+ep.episode_number]||[];
         if(!values[ep.episode_number]&&runtime&&date&&date===ep.air_date)values[ep.episode_number]=runtime;
       }
-    }catch{/* Keep the confirmed TMDB runtimes if the second source is unavailable. */}
+    }catch{Object.defineProperty(values,'retry',{value:true})}
   }
   for(const n of numbers)values[n]??=null;
-  try{localStorage.setItem(cacheKey,JSON.stringify({time:Date.now(),values}))}catch{}
+  try{localStorage.setItem(cacheKey,JSON.stringify({time:Date.now(),values,checked:!values.retry}))}catch{}
   return values;
 }
-let watchTask=null,watchTimer;
-function scheduleWatchTime(){
+let watchTimer,watchVersion=0,storedTime=null;
+function scheduleWatchTime(delay=150,attempt=0){
   clearTimeout(watchTimer);
-  watchTimer=setTimeout(()=>{if(currentUser)updateWatchTime()},250);
+  const owner=currentUser?.id;
+  watchTimer=setTimeout(()=>{
+    if(currentUser?.id===owner)updateWatchTime(null,attempt).catch(()=>{});
+  },delay);
 }
-function updateWatchTime(){
-  clearTimeout(watchTimer);
-  const plan=watchPlan(state,SHOWS);
-  const signature=JSON.stringify([currentUser.id,plan.total,plan.known,plan.minutes,[...plan.jobs]]);
-  if(watchTask?.signature===signature){
-    const card=app.querySelector('[data-watch-time]')?.closest('.metric-card');
-    if(card)card.hidden=true;
-    return watchTask.promise;
-  }
-  const task={signature,owner:currentUser.id};
-  watchTask=task;
-  task.promise=calculateWatchTime(plan,task).finally(()=>{if(watchTask===task)watchTask=null});
-  return task.promise;
-}
-async function calculateWatchTime(plan,task){
-  const pending=[];
-  function add(numbers,values){
-    for(const number of numbers){
-      const minutes=values[number];
-      if(Number.isInteger(minutes)&&minutes>0){plan.minutes+=minutes;plan.known++}
-    }
-  }
-  for(const [path,numbers] of plan.jobs){
-    const key='maraton-runtime-v2:'+task.owner+':'+path;
-    let cached;
-    try{cached=JSON.parse(localStorage.getItem(key))}catch{}
-    // Known runtimes remain usable; retry missing metadata after a day.
-    if(cached?.values&&numbers.every(n=>cached.values[n]>0||(n in cached.values&&Date.now()-cached.time<86400000)))add(numbers,cached.values);
-    else pending.push({path,numbers,key});
-  }
-  if(pending.length){
-    const card=app.querySelector('[data-watch-time]')?.closest('.metric-card');
-    if(card)card.hidden=true;
-  }
-  let failures=0;
-  for(const {path,numbers,key} of pending){
-    const delay=nextDurationFetch-Date.now();
-    if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
-    if(watchTask!==task||currentUser?.id!==task.owner)return;
-    if(!durationRequests.has(key)){
-      nextDurationFetch=Date.now()+650;
-      durationRequests.set(key,fetchDurations(path,key,numbers).finally(()=>durationRequests.delete(key)));
-    }
-    try{add(numbers,await durationRequests.get(key));failures=0}
-    catch{failures++}
-    if(failures>=3)break;
-  }
-  if(watchTask!==task||currentUser?.id!==task.owner)return;
+function displayWatchTime(){
   const target=app.querySelector('[data-watch-time]');
   if(!target)return;
-  const detail=app.querySelector('[data-watch-detail]');
-  const {minutes,total,known}=plan;
-  target.closest('.metric-card').hidden=!!total&&!known;
+  const ready=storedTime?.owner===currentUser?.id&&(!storedTime.pending||storedTime.minutes>0);
+  target.closest('.metric-card').hidden=!ready;
+  if(!ready)return;
+  const minutes=storedTime.minutes,detail=app.querySelector('[data-watch-detail]');
+  target.previousElementSibling.textContent=storedTime.pending?'Tiempo mínimo confirmado':'Tiempo visto';
   target.textContent=profileDuration(minutes);
   detail.hidden=minutes<1440;
   detail.textContent=detail.hidden?'':'Equivale a '+Math.floor(minutes/60).toLocaleString('es-ES',{useGrouping:true})+' horas'+(minutes%60?' y '+minutes%60+' minutos':'');
+}
+async function watchRequest(rows){
+  const response=await apiFetch('./api.php?action=watch_time',rows?
+    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows})}:{cache:'no-store'});
+  if(!response.ok)throw new Error('No se pudo consultar el tiempo visto');
+  return response.json();
+}
+async function updateWatchTime(initial=null,attempt=0){
+  if(!currentUser)return;
+  clearTimeout(watchTimer);
+  const owner=currentUser.id,version=++watchVersion;
+  const active=()=>currentUser?.id===owner&&version===watchVersion;
+  try{
+    await resolveWatchTime(initial,owner,active,attempt);
+  }catch{
+    if(active())scheduleWatchTime(Math.min(300000,15000*2**attempt),attempt+1);
+  }
+}
+async function resolveWatchTime(initial,owner,active,attempt){
+  let summary=initial??await watchRequest();
+  let retry=false;
+  if(!active())return;
+  // SQLite supplies only marks for which no duration has been saved yet.
+  if(summary.missing.length){
+    const catalog=new Map(SHOWS.map(show=>[Number(show.id),show]));
+    const jobs=new Map(),rows=[];
+    for(const [id,season,episode] of summary.missing){
+      const show=catalog.get(id),movie=mediaType(show)==='movie';
+      if(!show)continue;
+      if(!show.tmdbId||show.manual)continue;
+      if(movie&&Number.isInteger(show.runtime)&&show.runtime>0){rows.push([id,season,episode,show.runtime]);continue}
+      const path=movie?'/movie/'+Number(show.tmdbId):'/tv/'+Number(show.tmdbId)+'/season/'+season;
+      if(!jobs.has(path))jobs.set(path,[]);
+      jobs.get(path).push([id,season,episode,movie?0:episode]);
+    }
+    let sinceSave=0;
+    async function flush(){
+      while(rows.length&&active())summary=await watchRequest(rows.splice(0,1000));
+      sinceSave=0;
+    }
+    if(rows.length)await flush();
+    for(const [path,items] of jobs){
+      if(!active())return;
+      const key='maraton-runtime-v2:'+owner+':'+path;
+      const numbers=items.map(item=>item[3]);
+      let cached;
+      try{cached=JSON.parse(localStorage.getItem(key))}catch{}
+      let values=cached?.values;
+      const recentMiss=cached?.checked&&Date.now()-cached.time<86400000;
+      if(!values||!numbers.every(n=>values[n]>0||(recentMiss&&n in values))){
+        const delay=nextDurationFetch-Date.now();
+        if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+        if(!active())return;
+        if(!durationRequests.has(key)){
+          nextDurationFetch=Date.now()+650;
+          durationRequests.set(key,fetchDurations(path,key,numbers).finally(()=>durationRequests.delete(key)));
+        }
+        try{values=await durationRequests.get(key)}
+        catch{retry=true;continue}
+      }
+      if(values.retry)retry=true;
+      for(const [id,season,episode,n] of items)if(Number.isInteger(values[n])&&values[n]>0)rows.push([id,season,episode,values[n]]);
+      if(++sinceSave>=10||rows.length>=250)await flush();
+    }
+    await flush();
+  }
+  if(!active())return;
+  if(summary.pending) scheduleWatchTime(retry?Math.min(300000,15000*2**attempt):86400000,retry?attempt+1:0);
+  if(retry&&summary.pending)return;
+  storedTime={owner,minutes:summary.minutes,pending:summary.pending};
+  displayWatchTime();
 }
 function profileDuration(minutes){
   let rest=Math.max(0,Math.floor(minutes));
@@ -298,7 +298,7 @@ function profileDuration(minutes){
   return parts.length?new Intl.ListFormat('es').format(parts):'0 minutos';
 }
 function profileExtras(){
-  if(currentView==='profile'){groupProfileOverview();updateWatchTime()}
+  if(currentView==='profile'){groupProfileOverview();displayWatchTime()}
   if(currentUser?.isAdmin&&currentView==='profile')app.insertAdjacentHTML('afterbegin','<section class="settings-card admin-shortcut"><div><p class="eyebrow">Solo administración</p><h2>Tu panel de control</h2></div><button class="btn secondary" data-action="admin-accounts">Ver cuentas registradas</button></section>');
   if(currentView==='profile-edit')app.querySelector('#profileForm')?.insertAdjacentHTML('afterend',`<details class="settings-card"><summary>Cambiar contraseña</summary><form id="changePasswordForm" class="profile-form"><p>Al cambiarla se cerrarán las sesiones de los demás dispositivos.</p><label>Contraseña actual<input type="password" name="currentPassword" autocomplete="current-password" required></label><label>Nueva contraseña<input type="password" name="newPassword" autocomplete="new-password" minlength="8" maxlength="72" required></label><label>Repite la nueva contraseña<input type="password" name="confirmNewPassword" autocomplete="new-password" minlength="8" maxlength="72" required></label><p role="status" data-password-message></p><button class="btn" type="submit">Guardar nueva contraseña</button></form></details>`);
 }
@@ -568,7 +568,7 @@ function registrationWaiting(){
 }
 document.querySelectorAll('[data-auth-mode]').forEach(tab=>tab.addEventListener('click',registrationWaiting));
 authForm.addEventListener('submit',async e=>{e.preventDefault();if(authPending||registrationWaiting())return;const b=Object.fromEntries(new FormData(authForm)),error=document.querySelector('#authError'),button=document.querySelector('#authSubmit');error.textContent='';error.classList.remove('success');if(!authForm.checkValidity()){authForm.reportValidity();return}if((authMode==='register'||authMode==='reset-confirm')&&b.password!==b.confirmPassword){error.textContent='Las contraseñas no coinciden';document.querySelector('[name=confirmPassword]').focus();return}delete b.confirmPassword;authPending=true;button.disabled=true;const original=button.textContent;button.innerHTML='<span class="spinner"></span> Comprobando…';try{if(authMode==='forgot'){const r=await apiFetch('./api.php?action=password_reset_request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:b.identifier})}),data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo enviar la solicitud');error.textContent=data.message;error.classList.add('success');return}if(authMode==='reset-confirm'){const r=await apiFetch('./api.php?action=password_reset_confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:resetToken,password:b.password})}),data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo cambiar la contraseña');csrfToken=data.csrfToken||csrfToken;resetToken='';history.replaceState({},'',location.pathname);authForm.reset();setAuthMode('login');document.querySelector('#authHelp').textContent=data.message;return}const r=await apiFetch(`./api.php?action=${authMode}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}),data=await r.json();if(r.status===429&&authMode==='register'&&data.retryAfter){registrationUntil=Date.now()+Number(data.retryAfter)*1000;return}if(!r.ok)throw new Error(data.error||'No se pudo acceder');currentUser=data.user;csrfToken=data.csrfToken||csrfToken;if(authMode==='register'){state={...structuredClone(defaultState),name:data.user.name};await apiFetch('./api.php?action=data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(serverSnapshot())})}authScreen.hidden=true;authForm.reset();await loadUserData();if(authMode==='register'&&!installLink.hidden&&currentUser)openInstall()}catch(err){error.textContent=err.message}finally{authPending=false;button.disabled=false;button.textContent=original;registrationWaiting()}});
-async function loadUserData(){try{const response=await fetch('./api.php?action=data',{cache:'no-store'}),data=await response.json();if(response.status===401||response.status===403){location.reload();return}if(!response.ok)throw new Error(data.error||'No se pudieron cargar los datos');const local=readLocalBackup(),recoverLocal=data.exists&&activityScore(data.state)===0&&activityScore(local?.state)>0;if(recoverLocal){state=ensureState(local.state);tmdbToken='server';SHOWS=[];if(Array.isArray(local.catalog))storeShows(local.catalog);await persistServer();showToast('Datos recuperados y migrados a SQLite')}else if(data.exists&&data.state){state=ensureState(data.state);tmdbToken='server';SHOWS=[];if(Array.isArray(data.catalog))storeShows(data.catalog);writeLocalBackup(Date.parse(data.savedAt)||Date.now())}else{state=ensureState({...structuredClone(defaultState),name:currentUser.name});writeLocalBackup();await persistServer()}render();refreshTrackedStatuses().catch(()=>{})}catch(error){const local=readLocalBackup();if(local?.state){state=ensureState(local.state);SHOWS=[];if(Array.isArray(local.catalog))storeShows(local.catalog);render();showToast('Sin conexión: usando copia de emergencia')}else throw error}}
+async function loadUserData(){try{const response=await fetch('./api.php?action=data',{cache:'no-store'}),data=await response.json();if(response.status===401||response.status===403){location.reload();return}if(!response.ok)throw new Error(data.error||'No se pudieron cargar los datos');const local=readLocalBackup(),recoverLocal=data.exists&&activityScore(data.state)===0&&activityScore(local?.state)>0;if(recoverLocal){state=ensureState(local.state);tmdbToken='server';SHOWS=[];if(Array.isArray(local.catalog))storeShows(local.catalog);await persistServer();showToast('Datos recuperados y migrados a SQLite')}else if(data.exists&&data.state){state=ensureState(data.state);tmdbToken='server';SHOWS=[];if(Array.isArray(data.catalog))storeShows(data.catalog);writeLocalBackup(Date.parse(data.savedAt)||Date.now())}else{state=ensureState({...structuredClone(defaultState),name:currentUser.name});writeLocalBackup();await persistServer()}if(data.watchTime&&!recoverLocal){storedTime=data.watchTime.pending?null:{owner:currentUser.id,minutes:data.watchTime.minutes};if(data.watchTime.pending)updateWatchTime(data.watchTime).catch(()=>{})}else scheduleWatchTime();render();refreshTrackedStatuses().catch(()=>{})}catch(error){const local=readLocalBackup();if(local?.state){state=ensureState(local.state);SHOWS=[];if(Array.isArray(local.catalog))storeShows(local.catalog);render();showToast('Sin conexión: usando copia de emergencia')}else throw error}}
 async function bootstrap(){try{localStorage.removeItem('maraton-state');localStorage.removeItem('maraton-tmdb-token');localStorage.removeItem('maraton-catalog');const r=await fetch('./api.php?action=status',{cache:'no-store'}),status=await r.json();csrfToken=status.csrfToken||'';passwordResetAvailable=status.passwordResetAvailable===true;document.querySelector('[data-auth-mode="register"]').hidden=status.registrationOpen===false;if(/^[a-f0-9]{64}$/.test(resetToken)){setAuthMode('reset-confirm',status.hasUsers);authScreen.hidden=false;return}if(!status.authenticated){setAuthMode(status.hasUsers?'login':'register',status.hasUsers);authScreen.hidden=false;return}currentUser=status.user;authScreen.hidden=true;await loadUserData()}catch{authScreen.hidden=false;document.querySelector('#authError').textContent='No se pudo conectar con el servidor.'}}
 const installBox=document.querySelector('#installBox'),installLink=document.querySelector('#installLink');
 const installNow=document.querySelector('#installNow'),installHelp=document.querySelector('#installHelp');
