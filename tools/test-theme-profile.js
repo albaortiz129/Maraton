@@ -166,6 +166,28 @@ const { chromium } = require('playwright');
     for(const showId of [1,2])await first.request.post(endpoint+'show_delete',{headers:headersAdmin,data:{showId}});
     assert.equal(await total(),0);
     await page.unroute('**/api.php?action=tmdb&path=*');
+    // A slow season must not hide the first confirmed runtime on a fresh account.
+    await mark(81,1,1,true);
+    await mark(82,1,1,true);
+    let release;
+    const waitForSeason=new Promise(resolve=>{release=resolve});
+    await page.route('**/api.php?action=tmdb&path=*',async route=>{
+      await waitForSeason;
+      await route.fulfill({json:{episodes:[{episode_number:1,runtime:22}]}});
+    });
+    await page.evaluate(()=>{
+      window.previousCatalog=SHOWS;
+      SHOWS=[{id:81,tmdbId:8181},{id:82,tmdbId:8282}];
+      localStorage.setItem('maraton-runtime-v2:'+currentUser.id+':/tv/8282/season/1',JSON.stringify({values:{1:23}}));
+      window.durationTest=updateWatchTime();
+    });
+    try{
+      await page.locator('[data-watch-time]').filter({hasText:'23 minutos'}).waitFor({state:'visible',timeout:5000});
+    }finally{release()}
+    await page.evaluate(async()=>{await window.durationTest;SHOWS=window.previousCatalog});
+    assert.equal(await page.locator('[data-watch-time]').innerText(),'45 minutos');
+    for(const showId of [81,82])await first.request.post(endpoint+'show_delete',{headers:headersAdmin,data:{showId}});
+    await page.unroute('**/api.php?action=tmdb&path=*');
     // Large library: three failing seasons must not block a fourth or be saved as zero.
     for(const start of [0,4190]){
       const episodes=Array.from({length:4190},(_,i)=>Math.floor((i+start)/2095)+1+'-'+(i%2095+1));

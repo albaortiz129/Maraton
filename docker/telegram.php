@@ -16,22 +16,61 @@ function privateCommand(array $message,string $chat):string {
         (string)($message['from']['id']??'')!==$chat||!empty($message['from']['is_bot']))return '';
     return explode('@',trim($message['text']??''))[0];
 }
+function bugText(array $row,int $limit=160):string {
+    $text=preg_replace('/[\p{C}\s]+/u',' ',trim($row['message']));
+    $text=preg_replace('/https?:\/\/\S+|\S+@\S+|[\w-]{32,}/iu','[oculto]',$text);
+    $text=preg_replace('/(contraseña|password|token|clave)\s*[:=]?\s*\S+/iu','$1 [oculto]',$text);
+    return '#'.$row['id'].' · Cuenta '.$row['user_id'].' — '.mb_substr($text,0,$limit).(mb_strlen($text)>$limit?'…':'');
+}
+function bugPage(PDO $db,int $page=1,int $size=5):string {
+    $total=(int)$db->query('SELECT COUNT(*) FROM bug_reports WHERE resolved=0')->fetchColumn();
+    $offset=($page-1)*$size;
+    $lines=["Errores pendientes: $total"];
+    foreach($db->query("SELECT id,user_id,message FROM bug_reports WHERE resolved=0 ORDER BY id DESC LIMIT $size OFFSET $offset") as $row){
+        $lines[]=bugText($row);
+    }
+    if($total>$offset+$size)$lines[]='Siguiente: /bugs '.($page+1);
+    if($total)$lines[]='Detalle: /bug ID';
+    return implode("\n",$lines);
+}
+function blockedAccounts(PDO $db,int $page=1):string {
+    $count=(int)$db->query('SELECT COUNT(*) FROM users WHERE suspended=1')->fetchColumn();
+    $temporary=(int)$db->query('SELECT COUNT(*) FROM login_attempts WHERE attempts>=5 AND window_started>'.(time()-900))->fetchColumn();
+    $offset=($page-1)*15;
+    $lines=["Cuentas suspendidas: $count"];
+    foreach($db->query("SELECT id,username FROM users WHERE suspended=1 ORDER BY id LIMIT 15 OFFSET $offset") as $row){
+        $lines[]='#'.$row['id'].' · @'.$row['username'];
+    }
+    if($count>$offset+15)$lines[]='Siguiente: /bloqueados '.($page+1);
+    $lines[]="Bloqueos temporales de acceso: $temporary";
+    return implode("\n",$lines);
+}
 function botInfo(PDO $db):array {
     $now=new DateTimeImmutable('now',new DateTimeZone('Europe/Madrid'));
     $start=$db->quote(gmdate('c',$now->setTime(0,0)->getTimestamp()));
     $accounts=$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
     $new=$db->query("SELECT COUNT(*) FROM users WHERE created_at >= $start")->fetchColumn();
-    $activity=$db->query("SELECT COUNT(*) FROM user_data WHERE updated_at >= $start")->fetchColumn();
-    $bugs=$db->query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='bug_reports'")->fetchColumn()
-        ?$db->query('SELECT COUNT(*) FROM bug_reports WHERE resolved=0')->fetchColumn():0;
+    $activity=$db->query("SELECT COUNT(*) FROM account_activity WHERE last_day=".$db->quote($now->format('Y-m-d')))->fetchColumn();
     $slot=intdiv(time(),900);
     $counts=$db->query("SELECT kind,SUM(n) FROM notification_counts WHERE slot > $slot-96 GROUP BY kind")->fetchAll(PDO::FETCH_KEY_PAIR);
-    $today="Altas hoy: $new\nCuentas con cambios guardados hoy: $activity";
-    $users="Cuentas registradas: $accounts";
-    $pending="Errores pendientes: $bugs";
+    $today="Registradas hoy: $new\nActivas hoy: $activity";
+    $users="Cuentas en total: $accounts";
+    $pending=bugPage($db);
+    $blocked=blockedAccounts($db);
     $security="Últimas 24 h (aprox.)\nAccesos fallidos: ".($counts['failed']??0)."\nAccesos denegados al panel: ".($counts['denied']??0)."\nRegistros limitados: ".($counts['limited']??0);
-    return ['/estado'=>'Bot conectado. Base de datos accesible.','/usuarios'=>$users,'/hoy'=>$today,'/bugs'=>$pending,
-        '/seguridad'=>$security,'/resumen'=>"Maratón · ".$now->format('d/m/Y')."\n$users\n$today\n$pending\n$security"];
+    $security.="\nErrores internos: ".($counts['error']??0);
+    return ['/estado'=>'Bot conectado. Base de datos accesible.','/usuarios'=>$users."\n".$today,'/hoy'=>$today,'/bugs'=>$pending,
+        '/bloqueados'=>$blocked,'/seguridad'=>$security,'/resumen'=>"Maratón · ".$now->format('d/m/Y')."\n$today\n$users\n\n$pending\n\n$blocked\n\n$security"];
+}
+function botCommand(PDO $db,string $command,string $help):string {
+    if(preg_match('/^\/(bugs|bloqueados) ([1-9]\d{0,5})$/D',$command,$m))
+        return $m[1]==='bugs'?bugPage($db,(int)$m[2]):blockedAccounts($db,(int)$m[2]);
+    if(preg_match('/^\/bug ([1-9]\d{0,9})$/D',$command,$m)){
+        $q=$db->prepare('SELECT id,user_id,message FROM bug_reports WHERE id=? AND resolved=0');
+        $q->execute([$m[1]]);
+        return ($row=$q->fetch(PDO::FETCH_ASSOC))?bugText($row,1500):'No hay un aviso pendiente con ese número.';
+    }
+    return botInfo($db)[$command]??$help;
 }
 function botAlerts(PDO $db,array &$state):string {
     $slot=intdiv(time(),900);
@@ -39,12 +78,23 @@ function botAlerts(PDO $db,array &$state):string {
     $version=(int)$db->query('SELECT auth_version FROM users WHERE id=1')->fetchColumn();
     if(isset($state['version'])&&$version!==$state['version'])$messages[]='Ha cambiado tu contraseña o se han revocado tus sesiones.';
     $state['version']=$version;
-    $labels=['register'=>'Nuevas cuentas','delete_account'=>'Bajas voluntarias','report_bug'=>'Nuevos avisos de errores',
+    $labels=['register'=>'Nuevas cuentas','delete_account'=>'Bajas voluntarias',
         'denied'=>'Accesos denegados al panel','login'=>'Inicios de sesión en tu cuenta','error'=>'Errores internos',
         'failed'=>'Intentos fallidos de inicio de sesión','limited'=>'Intentos de registro limitados'];
     $removed=(int)$db->query("SELECT COUNT(*) FROM admin_events WHERE operation='remove'")->fetchColumn();
     if($removed>($state['removed']??$removed))$messages[]='Cuentas eliminadas desde administración: '.($removed-$state['removed']);
     $state['removed']=$removed;
+    $lastBug=(int)($state['bugId']??0);
+    $q=$db->prepare('SELECT id,user_id,message FROM bug_reports WHERE resolved=0 AND id>? ORDER BY id LIMIT 5');
+    $q->execute([$lastBug]);
+    foreach($q as $report){
+        $messages[]="Aviso de error · ".bugText($report)."\n/bug ".$report['id'];
+        $state['bugId']=(int)$report['id'];
+    }
+    $blocked=blockedAccounts($db);
+    $fingerprint=hash('sha256',$blocked);
+    if(($state['blocked']??'')!==$fingerprint&&(isset($state['blocked'])||preg_match('/[1-9]/',$blocked)))$messages[]=$blocked;
+    $state['blocked']=$fingerprint;
     $db->exec("DELETE FROM notification_counts WHERE slot <= $slot-96");
     foreach($db->query('SELECT slot,kind,n FROM notification_counts') as $row){
         $kind=$row['kind'];$n=(int)$row['n'];$bucket=$row['slot'];
@@ -71,7 +121,7 @@ function runTelegram():void {
     $lock=fopen($dir.'/telegram.lock','c');
     if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))exit(1);
     $state=json_decode(@file_get_contents($file)?:'{}',true)?:[];
-    $help="Maratón conectado.\n/estado · /usuarios · /hoy · /bugs · /seguridad · /resumen";
+    $help="Maratón conectado.\n/resumen · /usuarios · /hoy\n/bugs · /bug ID · /bloqueados\n/estado · /seguridad";
     $last=0;
     while(true){
         try{
@@ -80,6 +130,7 @@ function runTelegram():void {
             $db->exec('PRAGMA busy_timeout=2000');
             if(!isAccountAdmin($db,1)){sleep(30);continue;}
             $db->exec('CREATE TABLE IF NOT EXISTS notification_counts(slot INTEGER,kind TEXT,n INTEGER,PRIMARY KEY(slot,kind))');
+            $db->exec('CREATE TABLE IF NOT EXISTS bug_reports(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved INTEGER NOT NULL DEFAULT 0)');
             $next=$state;
             $updates=telegram('getUpdates',['timeout'=>10,'offset'=>$state['offset']??0,'allowed_updates'=>['message']]);
             if(!isAccountAdmin($db,1))continue;
@@ -87,13 +138,17 @@ function runTelegram():void {
             foreach($updates as $update){
                 $next['offset']=$update['update_id']+1;
                 $command=privateCommand($update['message']??[],$chat);
-                if(str_starts_with($command,'/'))$reply=botInfo($db)[$command]??$help;
+                if(str_starts_with($command,'/'))$reply=botCommand($db,$command,$help);
             }
             if(time()-$last>=60){
                 $reply=trim($reply."\n".botAlerts($db,$next));
                 $last=time();
             }
-            if($reply!=='')telegram('sendMessage',['chat_id'=>$chat,'text'=>$reply]);
+            if($reply!==''){
+                foreach(mb_str_split($reply,3500) as $part)telegram('sendMessage',['chat_id'=>$chat,'text'=>$part,
+                    'protect_content'=>true,'link_preview_options'=>['is_disabled'=>true],
+                    'reply_markup'=>['keyboard'=>[['/resumen','/hoy','/usuarios'],['/bugs','/bloqueados'],['/estado','/seguridad']],'resize_keyboard'=>true]]);
+            }
             $next['ready']=true;
             if($next!==$state){
                 if(!file_put_contents($file.'.tmp',json_encode($next,JSON_THROW_ON_ERROR))||!rename($file.'.tmp',$file))throw new RuntimeException();

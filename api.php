@@ -56,6 +56,7 @@ $db->exec('CREATE TABLE IF NOT EXISTS retired_account_ids(id INTEGER PRIMARY KEY
 $db->exec('CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL, created_at TEXT NOT NULL)');
 $db->exec('CREATE TABLE IF NOT EXISTS user_data(user_id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)');
 $db->exec('CREATE TABLE IF NOT EXISTS login_attempts(client_key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, window_started INTEGER NOT NULL)');
+$db->exec('CREATE TABLE IF NOT EXISTS account_activity(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, last_day TEXT NOT NULL)');
 $db->exec('CREATE TABLE IF NOT EXISTS user_profiles(user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL, bio TEXT NOT NULL DEFAULT "", avatar_color TEXT NOT NULL DEFAULT "#ff2d74", updated_at TEXT NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)');
 $db->exec('CREATE TABLE IF NOT EXISTS saved_shows(user_id INTEGER NOT NULL, show_id INTEGER NOT NULL, tmdb_id INTEGER, payload TEXT NOT NULL, PRIMARY KEY(user_id,show_id), FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)');
 $db->exec('CREATE TABLE IF NOT EXISTS show_tracking(user_id INTEGER NOT NULL, show_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT "watching", is_tracking INTEGER NOT NULL DEFAULT 1, in_watchlist INTEGER NOT NULL DEFAULT 0, rating INTEGER, progress_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(user_id,show_id), FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)');
@@ -158,6 +159,17 @@ $db->exec('CREATE TABLE IF NOT EXISTS action_attempts(client_key TEXT PRIMARY KE
 $db->exec('CREATE TABLE IF NOT EXISTS password_reset_tokens(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)');
 
 function out(array $value,int $code=200):never {
+  $action=$_GET['action']??'data';
+  $uid=(int)($_SESSION['user_id']??0);
+  if($uid>0&&$code<300&&($action==='data'||$action==='activity'||($_SERVER['REQUEST_METHOD']==='POST'&&$action!=='watch_time'))){
+    try{
+      $day=(new DateTimeImmutable('now',new DateTimeZone('Europe/Madrid')))->format('Y-m-d');
+      if(($_SESSION['active_day']??'')!==$uid.':'.$day){
+        $GLOBALS['db']->prepare('INSERT INTO account_activity VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET last_day=excluded.last_day WHERE last_day<excluded.last_day')->execute([$uid,$day]);
+        if(session_status()===PHP_SESSION_ACTIVE)$_SESSION['active_day']=$uid.':'.$day;
+      }
+    }catch(Throwable $e){error_log('Maraton: actividad no registrada');}
+  }
   if(getenv('MARATON_ALERTS')==='1'){
     try {
       global $db;
@@ -339,6 +351,7 @@ if($action==='unlock_registration'&&$_SERVER['REQUEST_METHOD']==='POST'){
 }
 if($action==='tmdb'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdb($db);
 if($action==='health')out(['ok'=>true]);
+if($action==='activity'&&$_SERVER['REQUEST_METHOD']==='POST'){userId();out(['ok'=>true]);}
 if($action==='image'&&$_SERVER['REQUEST_METHOD']==='GET')serveTmdbImage((string)($_GET['path']??''));
 if($action==='status'){
   $count=(int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();

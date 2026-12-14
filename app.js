@@ -207,10 +207,16 @@ function scheduleWatchTime(delay=150,attempt=0){
 function displayWatchTime(){
   const target=app.querySelector('[data-watch-time]');
   if(!target)return;
-  const ready=storedTime?.owner===currentUser?.id&&(!storedTime.pending||storedTime.minutes>0);
-  target.closest('.metric-card').hidden=!ready;
-  if(!ready)return;
-  const minutes=storedTime.minutes,detail=app.querySelector('[data-watch-detail]');
+  const ready=storedTime&&storedTime.owner===currentUser?.id;
+  const detail=app.querySelector('[data-watch-detail]');
+  target.closest('.metric-card').hidden=false;
+  if(!ready||(storedTime.pending&&!storedTime.minutes)){
+    target.previousElementSibling.textContent='Tiempo visto';
+    target.textContent='—';
+    detail.hidden=true;
+    return;
+  }
+  const minutes=storedTime.minutes;
   target.previousElementSibling.textContent=storedTime.pending?'Tiempo mínimo confirmado':'Tiempo visto';
   target.textContent=profileDuration(minutes);
   detail.hidden=minutes<1440;
@@ -237,6 +243,11 @@ async function resolveWatchTime(initial,owner,active,attempt){
   let summary=initial??await watchRequest();
   let retry=false;
   if(!active())return;
+  function publish(){
+    storedTime={owner,minutes:summary.minutes,pending:summary.pending};
+    displayWatchTime();
+  }
+  publish();
   // SQLite supplies only marks for which no duration has been saved yet.
   if(summary.missing.length){
     const catalog=new Map(SHOWS.map(show=>[Number(show.id),show]));
@@ -251,10 +262,15 @@ async function resolveWatchTime(initial,owner,active,attempt){
     }
     let sinceSave=0;
     async function flush(){
-      while(rows.length&&active())summary=await watchRequest(rows.splice(0,1000));
+      while(rows.length&&active()){
+        summary=await watchRequest(rows.splice(0,1000));
+        if(!active())return;
+        // Show the first confirmed value without animating every batch.
+        if(!storedTime.minutes&&summary.minutes>0)publish();
+      }
       sinceSave=0;
     }
-    if(rows.length)await flush();
+    const remote=[];
     for(const [path,items] of jobs){
       if(!active())return;
       const movie=path.startsWith('/movie/');
@@ -264,19 +280,13 @@ async function resolveWatchTime(initial,owner,active,attempt){
       try{cached=JSON.parse(localStorage.getItem(key))}catch{}
       let values=cached?.values;
       const recentMiss=cached?.checked&&Date.now()-cached.time<86400000;
-      if(!values||!numbers.every(n=>values[n]>0||(recentMiss&&n in values))){
-        const delay=nextDurationFetch-Date.now();
-        if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
-        if(!active())return;
-        if(!durationRequests.has(key)){
-          nextDurationFetch=Date.now()+650;
-          durationRequests.set(key,fetchDurations(path,key,numbers).finally(()=>durationRequests.delete(key)));
-        }
-        try{values=await durationRequests.get(key)}
-        catch{retry=true;continue}
-      }
-      if(values.retry)retry=true;
-      if(!active())return;
+      const needsFetch=!values||!numbers.every(n=>values[n]>0||(recentMiss&&n in values));
+      const job={path,items,key,numbers,values};
+      if(needsFetch)remote.push(job);
+      else collect(job);
+    }
+    function collect({path,items,values}){
+      const movie=path.startsWith('/movie/');
       for(const [id,season,episode,n] of items){
         if(!Number.isInteger(values[n])||values[n]<=0)continue;
         const row=[id,season,episode,values[n]];
@@ -287,14 +297,30 @@ async function resolveWatchTime(initial,owner,active,attempt){
         }
         rows.push(row);
       }
-      if(++sinceSave>=10||rows.length>=250)await flush();
+    }
+    await flush();
+    for(const job of remote){
+        if(!active())return;
+        const {key,path,numbers}=job;
+        const delay=nextDurationFetch-Date.now();
+        if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+        if(!active())return;
+        if(!durationRequests.has(key)){
+          nextDurationFetch=Date.now()+650;
+          durationRequests.set(key,fetchDurations(path,key,numbers).finally(()=>durationRequests.delete(key)));
+        }
+        try{job.values=await durationRequests.get(key)}
+        catch{retry=true;continue}
+        if(job.values.retry)retry=true;
+        if(!active())return;
+        collect(job);
+        if(++sinceSave>=10||rows.length>=250||(!storedTime.minutes&&rows.length))await flush();
     }
     await flush();
   }
   if(!active())return;
   if(summary.pending) scheduleWatchTime(retry?Math.min(300000,15000*2**attempt):86400000,retry?attempt+1:0);
-  storedTime={owner,minutes:summary.minutes,pending:summary.pending};
-  displayWatchTime();
+  publish();
 }
 function profileDuration(minutes){
   let rest=Math.max(0,Math.floor(minutes));
@@ -650,4 +676,15 @@ async function loadBugInbox(inbox){
    }
  }catch{inbox.textContent='No se pudieron cargar los avisos.'}
 }
+// A tab can stay open across midnight. Count its next interaction, not idle time.
+let activityDay='',nextActivityCheck=0;
+function noteActivity(event){
+  if(!event.isTrusted||!currentUser||!authScreen.hidden||Date.now()<nextActivityCheck)return;
+  nextActivityCheck=Date.now()+30000;
+  const day=currentUser.id+':'+new Intl.DateTimeFormat('es-ES',{timeZone:'Europe/Madrid'}).format(new Date());
+  if(day===activityDay)return;
+  apiFetch('./api.php?action=activity',{method:'POST'}).then(response=>{if(response.ok)activityDay=day}).catch(()=>{});
+}
+document.addEventListener('pointerdown',noteActivity,{passive:true});
+document.addEventListener('keydown',noteActivity);
 bootstrap();
