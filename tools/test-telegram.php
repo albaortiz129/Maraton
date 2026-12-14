@@ -78,4 +78,24 @@ progressIncident($db,2,90,[[1,4]],false,false);
 $db->exec('DELETE FROM watched_episodes WHERE user_id=2 AND episode=4');
 progressIncident($db,2,90,[[1,4]],false,true);
 if(!str_contains(botAlerts($db,$state),'1 cambio confirmado')||!str_contains(botInfo($db)['/errores'],'3 cambios confirmados'))throw new LogicException('Unmark');
+foreach([
+    ['tmdb',['path'=>'/movie/1'],['path'=>'/movie/2']],
+    ['image',['path'=>'/t/p/w500/a.jpg'],['path'=>'/t/p/w500/b.jpg']],
+    ['profile',['name'=>'A','email'=>'hidden@example.com'],['name'=>'B']],
+    ['track',['showId'=>12,'status'=>'watching'],['showId'=>12,'status'=>'completed']],
+    ['admin_manage',['id'=>5,'operation'=>'restore'],['id'=>5,'operation'=>'remove']],
+    ['watch_time',['rows'=>[[1,1,1,45]]],['rows'=>[[2,1,1,45]]]]
+] as [$action,$target,$other]){
+    $retryScope=retryScope($action,1,$target);
+    recordServiceError($db,$action,500,'');
+    recordServiceError($db,$action,500,'');
+    confirmRetry($db,retryScope($action,2,$target));
+    confirmRetry($db,retryScope($action,1,$other));
+    if(!str_contains(serviceStatus($db),'Sin confirmar (1)')||serviceStatus($db,$state)!=='')throw new LogicException('Unrelated recovery '.$action);
+    confirmRetry($db,$retryScope);
+    confirmRetry($db,$retryScope);
+    $notice=botAlerts($db,$state);
+    if(!str_contains($notice,'Operaciones recuperadas: 1')||str_contains($notice,'hidden@')||botAlerts($db,$state)!=='')throw new LogicException('Recovery '.$action);
+}
+if(!str_contains(botInfo($db)['/errores'],'Perfil guardado'))throw new LogicException('Recovery report');
 echo "Telegram: OK\n";

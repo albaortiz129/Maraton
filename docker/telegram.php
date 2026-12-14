@@ -90,6 +90,37 @@ function progressStatus(PDO $db,?array &$state=null):string {
     elseif($count)$lines[]='No quedan cambios de progreso pendientes de confirmar.';
     return implode("\n",$lines);
 }
+function serviceStatus(PDO $db,?array &$state=null):string {
+    if(!$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_pending'")->fetchColumn())return '';
+    $labels=['tmdb'=>'Consulta a TMDB completada','image'=>'Portada descargada y guardada',
+        'avatar_upload'=>'Foto de perfil guardada','avatar'=>'Foto de perfil guardada',
+        'watch_time'=>'Guardado de duraciones completado','profile'=>'Perfil guardado',
+        'track'=>'Título guardado','show_delete'=>'Título eliminado','register'=>'Cuenta creada',
+        'change_password'=>'Contraseña cambiada','password_reset_confirm'=>'Contraseña restablecida',
+        'admin_manage'=>'Acción de administración completada','data'=>'Biblioteca guardada'];
+    $cutoff=time()-86400;
+    $cursor=(int)($state['recoveryId']??0);
+    $pending=$db->query('SELECT reason,COUNT(*) FROM service_pending GROUP BY reason')->fetchAll(PDO::FETCH_KEY_PAIR);
+    $lines=[];
+    $q=$db->prepare('SELECT action,reason,COUNT(*) AS n,MAX(confirmed) AS latest,MAX(id) AS last_id
+        FROM service_recovered WHERE id>? AND confirmed>=? GROUP BY action,reason ORDER BY latest DESC');
+    $q->execute([$cursor,$cutoff]);
+    foreach($q as $row){
+        $cursor=max($cursor,(int)$row['last_id']);
+        $hour=(new DateTimeImmutable('@'.$row['latest']))->setTimezone(new DateTimeZone('Europe/Madrid'))->format('d/m H:i');
+        $label=$labels[$row['action']]??'Operación completada';
+        $lines[]="✅ $label · $hour\nAntes: ".$row['reason']."\nOperaciones recuperadas: ".$row['n'];
+        if($state!==null&&!empty($pending[$row['reason']]))$lines[]='⏳ Quedan sin confirmar del mismo tipo: '.$pending[$row['reason']];
+    }
+    if($state!==null){
+        $state['recoveryId']=$cursor;
+        $db->exec("DELETE FROM service_recovered WHERE confirmed<$cutoff");
+        $db->exec("DELETE FROM service_pending WHERE last_failed<CAST(strftime('%s','now') AS INTEGER)-604800");
+    }else{
+        foreach($pending as $reason=>$n)$lines[]="⏳ Sin confirmar ($n): $reason";
+    }
+    return implode("\n",$lines);
+}
 function botInfo(PDO $db):array {
     $now=new DateTimeImmutable('now',new DateTimeZone('Europe/Madrid'));
     $start=$db->quote(gmdate('c',$now->setTime(0,0)->getTimestamp()));
@@ -110,6 +141,8 @@ function botInfo(PDO $db):array {
     foreach($errors as $row)$details[]='• '.errorLine($row);
     $progress=progressStatus($db);
     if($progress!=='')$details[]=$progress;
+    $services=serviceStatus($db);
+    if($services!=='')$details[]=$services;
     if($legacy)$details[]="Anteriores a la actualización, sin detalle: $legacy";
     $security.="\n\n".implode("\n\n",$details);
     return ['/estado'=>'Bot conectado. Base de datos accesible.','/usuarios'=>$users."\n".$today,'/hoy'=>$today,'/bugs'=>$pending,
@@ -163,6 +196,8 @@ function botAlerts(PDO $db,array &$state):string {
         if($row['latest']-$last>=3600)$messages[]="⚠️ ".errorLine($row);
     }
     $state['incidents']=$incidents;
+    $services=serviceStatus($db,$state);
+    if($services!=='')$messages[]=$services;
     if($db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_errors'")->fetchColumn())
         $db->exec("DELETE FROM service_errors WHERE slot <= $slot-96");
     foreach($db->query('SELECT slot,kind,n FROM notification_counts') as $row){

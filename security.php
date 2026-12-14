@@ -38,6 +38,37 @@ function progressIncident(PDO $db,int $uid,int $show,array $episodes,bool $watch
     }
 }
 
+// Match retries without saving names, credentials, URLs or submitted content.
+function retryScope(string $action,int $uid,array $input):?string {
+    $target=match($action){
+        'tmdb','image'=>[$input['path']??null],
+        'register'=>[strtolower(trim((string)($input['username']??'')))],
+        'change_password','password_reset_confirm'=>['password'],
+        'profile'=>array_intersect_key($input,array_flip(['name','email','bio','avatarColor'])),
+        'track'=>array_intersect_key($input,array_flip(['showId','status','rating','isTracking','inWatchlist'])),
+        'show_delete'=>[$input['showId']??null],
+        'admin_manage'=>[$input['id']??null,$input['operation']??null],
+        'avatar_upload','avatar'=>[$input['image']??null],
+        'watch_time'=>$input['rows']??null,
+        'data'=>[$input['state']??null,$input['catalog']??null],
+        default=>null
+    };
+    if(!$target||($uid<=0&&$action!=='register'))return null;
+    ksort($target);
+    return hash('sha256',serialize([$action,$uid,$target]));
+}
+function confirmRetry(PDO $db,?string $scope):void {
+    if(!$scope||getenv('MARATON_ALERTS')!=='1'||$db->inTransaction())return;
+    try{
+        if(!$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_pending'")->fetchColumn())return;
+        $check=$db->prepare('SELECT 1 FROM service_pending WHERE scope=?');
+        $check->execute([$scope]);
+        if(!$check->fetchColumn())return;
+        $check->closeCursor();
+        // The trigger records the confirmation atomically, once per incident.
+        $db->prepare('DELETE FROM service_pending WHERE scope=?')->execute([$scope]);
+    }catch(Throwable $e){error_log('Maraton: no se pudo confirmar la recuperación');}
+}
 // Only fixed descriptions may reach Telegram. Never store request or exception text.
 function recordServiceError(PDO $db,string $action,int $code,string $message,int $upstream=0):void {
     $reason=match($action){
@@ -73,6 +104,15 @@ function recordServiceError(PDO $db,string $action,int $code,string $message,int
     $now=time();
     $db->prepare('INSERT INTO service_errors VALUES(?,?,?,1,?) ON CONFLICT(slot,code,reason)
         DO UPDATE SET n=n+1,last_seen=excluded.last_seen')->execute([intdiv($now,900),$code,$reason,$now]);
+    $scope=$GLOBALS['retryScope']??null;
+    if(!$scope)return;
+    $db->exec("CREATE TABLE IF NOT EXISTS service_pending(scope TEXT PRIMARY KEY,action TEXT,reason TEXT,started INTEGER,last_failed INTEGER);
+        CREATE TABLE IF NOT EXISTS service_recovered(id INTEGER PRIMARY KEY AUTOINCREMENT,action TEXT,reason TEXT,started INTEGER,confirmed INTEGER);
+        CREATE TRIGGER IF NOT EXISTS service_confirm AFTER DELETE ON service_pending
+        WHEN OLD.last_failed>=CAST(strftime('%s','now') AS INTEGER)-604800 BEGIN
+        INSERT INTO service_recovered(action,reason,started,confirmed) VALUES(OLD.action,OLD.reason,OLD.started,CAST(strftime('%s','now') AS INTEGER)); END;");
+    $db->prepare('INSERT INTO service_pending VALUES(?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET last_failed=excluded.last_failed,reason=excluded.reason')
+       ->execute([$scope,$action,$reason,$now,$now]);
 }
 
 // Additive guards only: existing user data is never removed to enforce quotas.

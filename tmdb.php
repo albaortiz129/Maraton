@@ -58,6 +58,8 @@ function serveTmdb(PDO $db):never {
     $alternate=preg_match('~^/(movie|tv)/([1-9]\d{0,9})/durations$~D',$input,$match);
     $path=$alternate?"/$match[1]/$match[2]/external_ids":tmdbPath($input);
     $token=trim((string)getenv('MARATON_TMDB_TOKEN'));
+    $scope=retryScope('tmdb',$uid,['path'=>$path]);
+    $GLOBALS['retryScope']=$scope;
     // Keep existing accounts working during migration; never expose their token.
     if($token===''){$q=$db->prepare('SELECT tmdb_secret FROM user_settings WHERE user_id=?');$q->execute([$uid]);$token=decryptToken((string)($q->fetchColumn()?:''));}
     if($token===''||preg_match('/[\r\n]/',$token))out(['error'=>'El administrador debe configurar el catálogo en el servidor'],503);
@@ -76,5 +78,6 @@ function serveTmdb(PDO $db):never {
     $q=$db->prepare('DELETE FROM tmdb_cache WHERE expires<?');$q->execute([time()]);
     $used=(int)$db->query('SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM tmdb_cache')->fetchColumn();
     if($used+strlen($raw)<=33554432){$q=$db->prepare('INSERT OR REPLACE INTO tmdb_cache VALUES(?,?,?)');$q->execute([$key,$raw,time()+900]);}
+    confirmRetry($db,$scope);
     echo $raw;exit;
 }
