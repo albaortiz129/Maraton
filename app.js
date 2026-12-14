@@ -172,7 +172,7 @@ let nextDurationFetch=0;
 async function fetchDurations(path,cacheKey,numbers){
   const url=path+'?language=es-ES';
   let data;
-  if(tmdbCache.has(url))data=await tmdbCache.get(url);
+  if(!path.startsWith('/movie/')&&tmdbCache.has(url))data=await tmdbCache.get(url);
   else {
     const response=await apiFetch('./api.php?action=tmdb&path='+encodeURIComponent(url));
     if(!response.ok)throw new Error('TMDB');
@@ -245,7 +245,6 @@ async function resolveWatchTime(initial,owner,active,attempt){
       const show=catalog.get(id),movie=mediaType(show)==='movie';
       if(!show)continue;
       if(!show.tmdbId||show.manual)continue;
-      if(movie&&Number.isInteger(show.runtime)&&show.runtime>0){rows.push([id,season,episode,show.runtime]);continue}
       const path=movie?'/movie/'+Number(show.tmdbId):'/tv/'+Number(show.tmdbId)+'/season/'+season;
       if(!jobs.has(path))jobs.set(path,[]);
       jobs.get(path).push([id,season,episode,movie?0:episode]);
@@ -258,7 +257,8 @@ async function resolveWatchTime(initial,owner,active,attempt){
     if(rows.length)await flush();
     for(const [path,items] of jobs){
       if(!active())return;
-      const key='maraton-runtime-v2:'+owner+':'+path;
+      const movie=path.startsWith('/movie/');
+      const key=(movie?'maraton-film-v3:':'maraton-runtime-v2:')+owner+':'+path;
       const numbers=items.map(item=>item[3]);
       let cached;
       try{cached=JSON.parse(localStorage.getItem(key))}catch{}
@@ -276,14 +276,23 @@ async function resolveWatchTime(initial,owner,active,attempt){
         catch{retry=true;continue}
       }
       if(values.retry)retry=true;
-      for(const [id,season,episode,n] of items)if(Number.isInteger(values[n])&&values[n]>0)rows.push([id,season,episode,values[n]]);
+      if(!active())return;
+      for(const [id,season,episode,n] of items){
+        if(!Number.isInteger(values[n])||values[n]<=0)continue;
+        const row=[id,season,episode,values[n]];
+        if(movie){
+          const film=catalog.get(id);
+          row.push(Number(film.tmdbId));
+          film.runtime=values[n];
+        }
+        rows.push(row);
+      }
       if(++sinceSave>=10||rows.length>=250)await flush();
     }
     await flush();
   }
   if(!active())return;
   if(summary.pending) scheduleWatchTime(retry?Math.min(300000,15000*2**attempt):86400000,retry?attempt+1:0);
-  if(retry&&summary.pending)return;
   storedTime={owner,minutes:summary.minutes,pending:summary.pending};
   displayWatchTime();
 }
@@ -365,12 +374,12 @@ function manageDialog(user,page){
  };
  modal.showModal();
 }
-function renderAdminTools(data){
+function renderAdminTools(data,section){
  const inbox=document.createElement('section');
  inbox.className='settings-card';
- app.querySelector('.settings-card').before(inbox);
+ section.after(inbox);
  loadBugInbox(inbox);
- const summary=data.summary||{},section=app.querySelector('.settings-card');if(!section)return;
+ const summary=data.summary||{};
  section.insertAdjacentHTML('beforebegin','<section class="settings-card"><h2>Protección del registro</h2><p>Sesiones en espera: '+Number(summary.blockedSessions)+' · Límite compartido: '+(summary.burstSeconds?Number(summary.burstSeconds)+' s restantes':'sin bloqueo')+'</p><button class="btn secondary" data-action="unlock-registration">Desbloquear registros</button></section>');
  section.insertAdjacentHTML('beforebegin',`<section class="admin-summary"><div class="metric-card"><strong>${Number(summary.accounts)||0}</strong><small>Cuentas registradas</small></div><div class="metric-card"><strong>${Number(summary.last30Days)||0}</strong><small>Altas en los últimos 30 días</small></div><div class="metric-card"><strong>${Number(summary.withEmail)||0}</strong><small>Cuentas con correo</small></div></section><form id="adminFilters" class="settings-card admin-filters"><label>Buscar usuario, nombre o correo<input name="q" maxlength="100" value="${esc(adminFilters.q)}" placeholder="Buscar una cuenta"></label><label>Registro<select name="recent"><option value="0">Todas las cuentas</option><option value="1" ${adminFilters.recent?'selected':''}>Últimos 30 días</option></select></label><label>Acceso<select name="access"><option value="">Todos</option><option value="enabled">Habilitado</option><option value="suspended">Suspendido</option></select></label><label>Orden<select name="sort"><option value="newest">Más recientes primero</option><option value="oldest" ${adminFilters.sort==='oldest'?'selected':''}>Más antiguas primero</option></select></label><button class="btn" type="submit">Aplicar filtros</button><button class="btn secondary" type="button" data-action="admin-refresh">Actualizar</button></form>`);
  section.querySelector('.muted').textContent='Exporta las cuentas filtradas. Información privada: no compartas este archivo públicamente.';
@@ -404,7 +413,7 @@ async function openAdminAccounts(page=1){
  if(!currentUser?.isAdmin)return;
  currentView='admin';app.innerHTML='<div class="section-head"><h1>Cuentas registradas</h1><button class="btn secondary" data-view="profile">Volver al perfil</button></div><p role="status">Cargando cuentas…</p>';
  try{const response=await apiFetch('./api.php?action=admin_accounts&page='+page+'&'+adminQuery(),{headers:{'X-CSRF-Token':csrfToken}}),data=await response.json();if(!response.ok)throw new Error(data.error||'No se pudieron cargar las cuentas');if(currentView!=='admin')return;page=Number(data.page);
- const section=document.createElement('section');section.className='settings-card';section.innerHTML=`<div class="section-head"><h2>${Number(data.total)} cuentas encontradas</h2><button class="btn" data-action="admin-export">Exportar CSV para Excel</button></div><p class="muted">Datos personales: no compartas este archivo públicamente.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Nombre</th><th>Usuario</th><th>Correo</th><th>Registro</th></tr></thead><tbody>${data.users.map(user=>`<tr><td>${Number(user.id)}</td><td>${esc(user.name)}</td><td>${esc(user.username)}</td><td>${esc(user.email||'—')}</td><td>${esc(user.created_at)}</td></tr>`).join('')}</tbody></table></div><div class="actions"><button class="btn secondary" data-action="admin-page" data-page="${page-1}" ${page<=1?'disabled':''}>Anterior</button><span>Página ${page} de ${Number(data.pages)}</span><button class="btn secondary" data-action="admin-page" data-page="${page+1}" ${page>=data.pages?'disabled':''}>Siguiente</button></div>`;app.querySelector('[role="status"]')?.remove();app.append(section);renderAdminTools(data);
+ const section=document.createElement('section');section.className='settings-card';section.innerHTML=`<div class="section-head"><h2>${Number(data.total)} cuentas encontradas</h2><button class="btn" data-action="admin-export">Exportar CSV para Excel</button></div><p class="muted">Datos personales: no compartas este archivo públicamente.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>ID</th><th>Nombre</th><th>Usuario</th><th>Correo</th><th>Registro</th></tr></thead><tbody>${data.users.map(user=>`<tr><td>${Number(user.id)}</td><td>${esc(user.name)}</td><td>${esc(user.username)}</td><td>${esc(user.email||'—')}</td><td>${esc(user.created_at)}</td></tr>`).join('')}</tbody></table></div><div class="actions"><button class="btn secondary" data-action="admin-page" data-page="${page-1}" ${page<=1?'disabled':''}>Anterior</button><span>Página ${page} de ${Number(data.pages)}</span><button class="btn secondary" data-action="admin-page" data-page="${page+1}" ${page>=data.pages?'disabled':''}>Siguiente</button></div>`;app.querySelector('[role="status"]')?.remove();app.append(section);renderAdminTools(data,section);
  }catch(error){if(currentView==='admin')app.querySelector('[role="status"]').textContent=error.message}
 }
 document.addEventListener('click',async event=>{const button=event.target.closest('[data-action]');if(!button)return;const action=button.dataset.action;if(action==='admin-accounts'||action==='admin-page'){openAdminAccounts(Number(button.dataset.page)||1);return}if(action!=='admin-export'||!currentUser?.isAdmin)return;button.disabled=true;try{const response=await apiFetch('./api.php?action=admin_accounts&format=csv&'+adminQuery(),{headers:{'X-CSRF-Token':csrfToken}});if(!response.ok)throw new Error((await response.json()).error||'No se pudo exportar');const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download='maraton-cuentas.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(error){showToast(error.message)}finally{button.disabled=false}});
@@ -568,7 +577,7 @@ function registrationWaiting(){
 }
 document.querySelectorAll('[data-auth-mode]').forEach(tab=>tab.addEventListener('click',registrationWaiting));
 authForm.addEventListener('submit',async e=>{e.preventDefault();if(authPending||registrationWaiting())return;const b=Object.fromEntries(new FormData(authForm)),error=document.querySelector('#authError'),button=document.querySelector('#authSubmit');error.textContent='';error.classList.remove('success');if(!authForm.checkValidity()){authForm.reportValidity();return}if((authMode==='register'||authMode==='reset-confirm')&&b.password!==b.confirmPassword){error.textContent='Las contraseñas no coinciden';document.querySelector('[name=confirmPassword]').focus();return}delete b.confirmPassword;authPending=true;button.disabled=true;const original=button.textContent;button.innerHTML='<span class="spinner"></span> Comprobando…';try{if(authMode==='forgot'){const r=await apiFetch('./api.php?action=password_reset_request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:b.identifier})}),data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo enviar la solicitud');error.textContent=data.message;error.classList.add('success');return}if(authMode==='reset-confirm'){const r=await apiFetch('./api.php?action=password_reset_confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:resetToken,password:b.password})}),data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo cambiar la contraseña');csrfToken=data.csrfToken||csrfToken;resetToken='';history.replaceState({},'',location.pathname);authForm.reset();setAuthMode('login');document.querySelector('#authHelp').textContent=data.message;return}const r=await apiFetch(`./api.php?action=${authMode}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}),data=await r.json();if(r.status===429&&authMode==='register'&&data.retryAfter){registrationUntil=Date.now()+Number(data.retryAfter)*1000;return}if(!r.ok)throw new Error(data.error||'No se pudo acceder');currentUser=data.user;csrfToken=data.csrfToken||csrfToken;if(authMode==='register'){state={...structuredClone(defaultState),name:data.user.name};await apiFetch('./api.php?action=data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(serverSnapshot())})}authScreen.hidden=true;authForm.reset();await loadUserData();if(authMode==='register'&&!installLink.hidden&&currentUser)openInstall()}catch(err){error.textContent=err.message}finally{authPending=false;button.disabled=false;button.textContent=original;registrationWaiting()}});
-async function loadUserData(){try{const response=await fetch('./api.php?action=data',{cache:'no-store'}),data=await response.json();if(response.status===401||response.status===403){location.reload();return}if(!response.ok)throw new Error(data.error||'No se pudieron cargar los datos');const local=readLocalBackup(),recoverLocal=data.exists&&activityScore(data.state)===0&&activityScore(local?.state)>0;if(recoverLocal){state=ensureState(local.state);tmdbToken='server';SHOWS=[];if(Array.isArray(local.catalog))storeShows(local.catalog);await persistServer();showToast('Datos recuperados y migrados a SQLite')}else if(data.exists&&data.state){state=ensureState(data.state);tmdbToken='server';SHOWS=[];if(Array.isArray(data.catalog))storeShows(data.catalog);writeLocalBackup(Date.parse(data.savedAt)||Date.now())}else{state=ensureState({...structuredClone(defaultState),name:currentUser.name});writeLocalBackup();await persistServer()}if(data.watchTime&&!recoverLocal){storedTime=data.watchTime.pending?null:{owner:currentUser.id,minutes:data.watchTime.minutes};if(data.watchTime.pending)updateWatchTime(data.watchTime).catch(()=>{})}else scheduleWatchTime();render();refreshTrackedStatuses().catch(()=>{})}catch(error){const local=readLocalBackup();if(local?.state){state=ensureState(local.state);SHOWS=[];if(Array.isArray(local.catalog))storeShows(local.catalog);render();showToast('Sin conexión: usando copia de emergencia')}else throw error}}
+async function loadUserData(){try{const response=await fetch('./api.php?action=data',{cache:'no-store'}),data=await response.json();if(response.status===401||response.status===403){location.reload();return}if(!response.ok)throw new Error(data.error||'No se pudieron cargar los datos');const local=readLocalBackup(),recoverLocal=data.exists&&activityScore(data.state)===0&&activityScore(local?.state)>0;if(recoverLocal){state=ensureState(local.state);tmdbToken='server';SHOWS=[];if(Array.isArray(local.catalog))storeShows(local.catalog);await persistServer();showToast('Datos recuperados y migrados a SQLite')}else if(data.exists&&data.state){state=ensureState(data.state);tmdbToken='server';SHOWS=[];if(Array.isArray(data.catalog))storeShows(data.catalog);writeLocalBackup(Date.parse(data.savedAt)||Date.now())}else{state=ensureState({...structuredClone(defaultState),name:currentUser.name});writeLocalBackup();await persistServer()}if(data.watchTime&&!recoverLocal){storedTime={owner:currentUser.id,minutes:data.watchTime.minutes,pending:data.watchTime.pending};if(data.watchTime.pending)updateWatchTime(data.watchTime).catch(()=>{})}else scheduleWatchTime();render();refreshTrackedStatuses().catch(()=>{})}catch(error){const local=readLocalBackup();if(local?.state){state=ensureState(local.state);SHOWS=[];if(Array.isArray(local.catalog))storeShows(local.catalog);render();showToast('Sin conexión: usando copia de emergencia')}else throw error}}
 async function bootstrap(){try{localStorage.removeItem('maraton-state');localStorage.removeItem('maraton-tmdb-token');localStorage.removeItem('maraton-catalog');const r=await fetch('./api.php?action=status',{cache:'no-store'}),status=await r.json();csrfToken=status.csrfToken||'';passwordResetAvailable=status.passwordResetAvailable===true;document.querySelector('[data-auth-mode="register"]').hidden=status.registrationOpen===false;if(/^[a-f0-9]{64}$/.test(resetToken)){setAuthMode('reset-confirm',status.hasUsers);authScreen.hidden=false;return}if(!status.authenticated){setAuthMode(status.hasUsers?'login':'register',status.hasUsers);authScreen.hidden=false;return}currentUser=status.user;authScreen.hidden=true;await loadUserData()}catch{authScreen.hidden=false;document.querySelector('#authError').textContent='No se pudo conectar con el servidor.'}}
 const installBox=document.querySelector('#installBox'),installLink=document.querySelector('#installLink');
 const installNow=document.querySelector('#installNow'),installHelp=document.querySelector('#installHelp');

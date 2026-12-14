@@ -81,6 +81,16 @@ CREATE TABLE IF NOT EXISTS watch_minutes(
 CREATE TABLE IF NOT EXISTS watch_time_verified(
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS movie_time_checked(
+ user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+ show_id INTEGER, tmdb_id INTEGER NOT NULL, PRIMARY KEY(user_id,show_id)
+);
+CREATE TRIGGER IF NOT EXISTS time_correct AFTER UPDATE OF minutes ON watch_minutes
+ WHEN NEW.minutes<>OLD.minutes BEGIN
+ UPDATE watch_totals SET minutes=minutes+NEW.minutes-OLD.minutes
+ WHERE user_id=NEW.user_id AND EXISTS(SELECT 1 FROM watched_episodes
+  WHERE user_id=NEW.user_id AND show_id=NEW.show_id AND season=NEW.season AND episode=NEW.episode);
+END;
 CREATE TRIGGER IF NOT EXISTS time_mark AFTER INSERT ON watched_episodes BEGIN
  UPDATE watch_totals SET minutes=minutes+COALESCE((SELECT minutes FROM watch_minutes
   WHERE user_id=NEW.user_id AND show_id=NEW.show_id AND season=NEW.season AND episode=NEW.episode),0),
@@ -124,6 +134,19 @@ function watchSummary(PDO $db,int $uid,bool $includeMissing=true):array {
     $q=$db->prepare('SELECT w.show_id,w.season,w.episode FROM watched_episodes w LEFT JOIN watch_minutes m USING(user_id,show_id,season,episode) WHERE w.user_id=? AND m.minutes IS NULL ORDER BY w.show_id,w.season,w.episode');
     $q->execute([$uid]);
     while($item=$q->fetch(PDO::FETCH_NUM))$row['missing'][]=$item;
+  }
+  // Keep the previous total available until each legacy film has been checked.
+  $movies=$db->prepare("SELECT w.show_id,w.season,w.episode FROM watched_episodes w
+    JOIN saved_shows s USING(user_id,show_id)
+    JOIN watch_minutes m USING(user_id,show_id,season,episode)
+    LEFT JOIN movie_time_checked c ON c.user_id=w.user_id AND c.show_id=w.show_id AND c.tmdb_id=s.tmdb_id
+    WHERE w.user_id=? AND w.season=1 AND w.episode=1 AND s.tmdb_id>0
+      AND c.show_id IS NULL AND json_extract(s.payload,'$.contentType')='movie'");
+  $movies->execute([$uid]);
+  $review=$movies->fetchAll(PDO::FETCH_NUM);
+  if($review){
+    $row['pending']+=count($review);
+    if($includeMissing)$row['missing']=array_merge($review,$row['missing']);
   }
   return $row;
 }
@@ -257,11 +280,24 @@ if($action==='watch_time'){
     if(!is_array($rows)||count($rows)>1000)out(['error'=>'Duraciones no válidas'],422);
     $insert=$db->prepare('INSERT OR IGNORE INTO watch_minutes(user_id,show_id,season,episode,minutes)
       SELECT user_id,show_id,season,episode,? FROM watched_episodes WHERE user_id=? AND show_id=? AND season=? AND episode=?');
+    $verify=$db->prepare("INSERT OR IGNORE INTO movie_time_checked(user_id,show_id,tmdb_id)
+      SELECT s.user_id,s.show_id,s.tmdb_id FROM saved_shows s JOIN watched_episodes w USING(user_id,show_id)
+      WHERE s.user_id=? AND s.show_id=? AND s.tmdb_id=? AND w.season=1 AND w.episode=1
+      AND json_extract(s.payload,'$.contentType')='movie'");
+    $correct=$db->prepare('UPDATE watch_minutes SET minutes=? WHERE user_id=? AND show_id=? AND season=1 AND episode=1');
+    $catalog=$db->prepare("UPDATE saved_shows SET payload=json_set(payload,'$.runtime',?) WHERE user_id=? AND show_id=?");
     $db->beginTransaction();
     try{
       foreach($rows as $item){
-        if(!is_array($item)||!array_is_list($item)||count($item)!==4||count(array_filter($item,'is_int'))!==4||$item[3]<=0||$item[3]>14400)continue;
+        if(!is_array($item)||!array_is_list($item)||!in_array(count($item),[4,5],true)||count(array_filter($item,'is_int'))!==count($item)||$item[3]<=0||$item[3]>14400)continue;
         $insert->execute([$item[3],$uid,$item[0],$item[1],$item[2]]);
+        if(isset($item[4])&&$item[4]>0&&$item[1]===1&&$item[2]===1){
+          $verify->execute([$uid,$item[0],$item[4]]);
+          if($verify->rowCount()){
+            $correct->execute([$item[3],$uid,$item[0]]);
+            $catalog->execute([$item[3],$uid,$item[0]]);
+          }
+        }
       }
       $db->commit();
     }catch(Throwable $e){$db->rollBack();out(['error'=>'No se pudieron guardar las duraciones'],500);}
