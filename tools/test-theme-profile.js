@@ -154,7 +154,7 @@ const { chromium } = require('playwright');
     assert.equal(await total(),220);
     const savedTime=(await(await first.request.get(endpoint+'data')).json()).watchTime;
     assert.deepEqual(savedTime,{minutes:220,pending:1,missing:[[2,2,5]]});
-    assert.equal(await page.locator('[data-watch-time]').evaluate(el=>el.previousElementSibling.textContent),'Tiempo mínimo confirmado');
+    assert.equal(await page.locator('[data-watch-time]').evaluate(el=>el.previousElementSibling.textContent),'Tiempo visto');
     assert.equal(await total(second),0);
     await mark(2,2,1,false);
     assert.equal(await total(),199);

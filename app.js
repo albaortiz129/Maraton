@@ -215,7 +215,6 @@ function displayWatchTime(){
     return;
   }
   const minutes=storedTime.minutes;
-  target.previousElementSibling.textContent=storedTime.pending?'Tiempo mínimo confirmado':'Tiempo visto';
   target.textContent=profileDuration(minutes);
 }
 async function watchRequest(rows){
