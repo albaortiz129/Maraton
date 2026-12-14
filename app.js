@@ -540,10 +540,70 @@ const openSeriesDetails=openShow;
 async function openMovieDetails(id){let movie=SHOWS.find(item=>item.id===Number(id));if(!movie)return;const firstOpen=!dialog.open;if(firstOpen){dialog.querySelector('#dialogContent').innerHTML='<div class="dialog-loading"><span class="spinner"></span><strong>Cargando película...</strong></div>';dialog.showModal()}dialog.setAttribute('aria-busy','true');try{if(movie.tmdbId&&Date.now()-Number(movie.metadataCheckedAt||0)>60*60*1000)movie=(await refreshShowMetadata(movie)).show;const tracked=Object.prototype.hasOwnProperty.call(state.watching,String(movie.id))||state.watchlist.includes(Number(movie.id)),seen=watchedCountForShow(movie)>0,backdrop=safeImage(movie.backdrop);dialog.querySelector('#dialogContent').innerHTML=`<button class="dialog-close" data-action="close" aria-label="Cerrar">X</button><div class="dialog-hero" style="background-image:url('${backdrop}')"><div class="dialog-title"><p class="eyebrow">${esc(movie.genre)} · ${esc(movie.year)}</p><h2>${esc(movie.title)}</h2><span>Valoración ${esc(movie.rating)} · Película</span></div></div><div class="dialog-body"><p class="muted">${esc(movie.desc)}</p><div class="show-extras" data-show-id="${Number(movie.id)}"><div class="show-extra-loading"><span class="spinner"></span> Consultando información y plataformas...</div></div><div class="actions"><button class="btn secondary" data-action="toggle-list" data-id="${Number(movie.id)}">Añadir película</button></div>${tracked?`<div class="movie-progress"><button class="btn ${seen?'secondary':''}" data-action="movie-watched" data-id="${Number(movie.id)}">${seen?'Marcar como no vista':'Marcar película como vista'}</button><p>${seen?'Esta película está guardada como vista.':'La película sigue pendiente.'}</p></div>`:''}</div>`;loadShowExtras(movie.id)}catch(error){showToast(error.message)}finally{dialog.removeAttribute('aria-busy')}}
 openShow=async function(id,seasonNo){const item=SHOWS.find(show=>show.id===Number(id));await (mediaType(item)==='movie'?openMovieDetails(id):openSeriesDetails(id,seasonNo));addPersonalRating(Number(id))};
 function previousEpisodeKeys(id,season,episode,list){const show=SHOWS.find(item=>item.id==id),watched=new Set(list),seasons=(show?.seasonMeta||[]).map(item=>({number:Number(item.number),count:Number(item.count)})).filter(item=>item.number>0&&item.number<=season&&item.count>0).sort((a,b)=>a.number-b.number),missing=[];if(!show)return missing;show.seasonEpisodeNumbers=show.seasonEpisodeNumbers&&typeof show.seasonEpisodeNumbers==='object'?show.seasonEpisodeNumbers:{};const continuous=hasContinuousNumbering(show,list);for(const item of seasons){for(const number of episodeNumbersForSeason(show,item,continuous)){if(item.number===season&&number>=episode)continue;const key=`${item.number}-${number}`;if(!watched.has(key))missing.push(key)}}return missing}
-function showPreviousPrompt(id,season,missing){dialog.querySelector('.episode-prompt')?.remove();const prompt=document.createElement('div'),affectedSeasons=new Set(missing.map(key=>key.split('-')[0])).size;prompt.className='episode-prompt';prompt.innerHTML=`<div><strong>¿Marcar todos los anteriores?</strong><p>Faltan ${missing.length} ${missing.length===1?'episodio anterior':'episodios anteriores'}${affectedSeasons>1?` de ${affectedSeasons} temporadas`:''}.</p></div><div><button class="btn" data-action="confirm-previous">Marcar todos</button><button class="btn secondary" data-action="cancel-previous">Solo este</button></div>`;dialog.querySelector('.episode-list')?.before(prompt);pendingPrevious={id:String(id),season:Number(season),missing};prompt.scrollIntoView({block:'nearest'})}
+function dismissPrevious(task=pendingPrevious){
+  if(!task)return;
+  task.prompt.remove();
+  if(pendingPrevious===task)pendingPrevious=null;
+}
+dialog.addEventListener('close',()=>dismissPrevious());
+function showPreviousPrompt(id,season,missing){
+  const list=dialog.querySelector('.episode-list');
+  if(!dialog.open||!list)return;
+  const prompt=document.createElement('div');
+  prompt.className='episode-prompt';
+  prompt.innerHTML=`<div><strong>¿Marcar todos los anteriores?</strong>
+    <p role="alert" hidden></p></div>
+    <button type="button" class="btn" data-action="confirm-previous">Aceptar</button>`;
+  list.before(prompt);
+  const task={id:String(id),season:Number(season),missing,prompt,owner:currentUser.id};
+  pendingPrevious=task;
+  prompt.scrollIntoView({block:'nearest'});
+}
+async function confirmPrevious(task){
+  if(!task||task.saving||task.owner!==currentUser?.id)return;
+  const {id,season,prompt}=task;
+  const watched=new Set(state.watchedEpisodes[id]||[]);
+  const missing=task.missing.filter(key=>!watched.has(key));
+  if(!missing.length){dismissPrevious(task);return}
+  task.saving=true;
+  const confirm=prompt.querySelector('[data-action="confirm-previous"]');
+  const errorLabel=prompt.querySelector('[role=alert]');
+  errorLabel.hidden=true;
+  prompt.querySelectorAll('button').forEach(button=>button.disabled=true);
+  confirm.textContent='Guardando…';
+  try{
+    await persistEpisodeBatch(id,missing);
+  }catch(error){
+    task.saving=false;
+    prompt.querySelectorAll('button').forEach(button=>button.disabled=false);
+    confirm.textContent='Reintentar';
+    errorLabel.textContent='No se han podido confirmar los anteriores. '+error.message;
+    errorLabel.hidden=false;
+    return;
+  }
+  dismissPrevious(task);
+  if(currentUser?.id!==task.owner)return;
+  const show=SHOWS.find(item=>item.id==id);
+  if(!show)return;
+  const list=[...new Set([...(state.watchedEpisodes[id]||[]),...missing])];
+  state.watchedEpisodes[id]=list;
+  state.watching[id]=list.length;
+  addHistory(id,missing);
+  const statusChanged=reconcileShowStatus(show);
+  updateEpisodeUI(id,season,false);
+  refreshVisibleView();
+  save();
+  showToast(missing.length===1?'Capítulo anterior guardado':missing.length+' capítulos anteriores guardados');
+  // A separate status update must never undo a committed episode batch.
+  if(statusChanged)persistTrackRow(id).catch(()=>showToast('Capítulos guardados. No se pudo actualizar el estado de la serie.'));
+}
 const autoRefreshActions=new Set(['toggle-list','watch-next','episode','episode-real','confirm-previous','start-watching','stop-watching','resume-watching','movie-watched']);
 document.addEventListener('click',event=>{const action=event.target.closest('[data-action]')?.dataset.action;if(autoRefreshActions.has(action))setTimeout(refreshVisibleView,0)},true);
-document.addEventListener('click',event=>{const action=event.target.closest('[data-action]')?.dataset.action;if(!['episode-real','confirm-previous','cancel-previous'].includes(action))return;event.preventDefault();event.stopImmediatePropagation();if(action==='cancel-previous'){previousCheck++;pendingPrevious=null;dialog.querySelector('.episode-prompt')?.remove();return}if(action==='confirm-previous'){if(!pendingPrevious)return;const{id,season,missing}=pendingPrevious,list=state.watchedEpisodes[id]||[],missingSet=new Set(missing),previousStatus=state.showStatus[id]||'watching';missing.forEach(key=>{if(!list.includes(key))list.push(key)});state.watchedEpisodes[id]=list;state.watching[id]=list.length;addHistory(id,missing);const statusChanged=reconcileShowStatus(SHOWS.find(show=>show.id==id),{episodeChanged:true});pendingPrevious=null;dialog.querySelector('.episode-prompt')?.remove();updateEpisodeUI(id,season,false);save();persistEpisodeBatch(id,missing).then(async()=>{if(statusChanged)await persistTrackRow(id);showToast(statusChanged&&state.showStatus[id]==='completed'?'Serie finalizada automáticamente':`${missing.length} episodios anteriores guardados`)}).catch(error=>{state.watchedEpisodes[id]=list.filter(key=>!missingSet.has(key));state.watching[id]=state.watchedEpisodes[id].length;state.showStatus[id]=previousStatus;state.history=state.history.filter(item=>item.showId!=id||!missingSet.has(String(item.episode).replace(/^T(\d+) · E(\d+)$/,'$1-$2')));updateEpisodeUI(id,season,false);save();showToast(`No se guardaron los anteriores: ${error.message}`)});return}const button=event.target.closest('[data-action="episode-real"]'),id=button.dataset.id,season=Number(button.dataset.season),episode=Number(button.dataset.ep),key=`${season}-${episode}`,list=state.watchedEpisodes[id]||[],index=list.indexOf(key),check=++previousCheck;dialog.querySelector('.episode-prompt')?.remove();pendingPrevious=null;if(index>=0){list.splice(index,1);state.history=state.history.filter(item=>!(item.showId==id&&item.episode===`T${season} · E${episode}`));showToast('Episodio desmarcado')}else{list.push(key);addHistory(id,[key]);showToast('Episodio visto')}state.watchedEpisodes[id]=list;state.watching[id]=list.length;state.showStatus[id]=state.showStatus[id]||'watching';const statusChanged=reconcileShowStatus(SHOWS.find(show=>show.id==id),{episodeChanged:true});updateEpisodeUI(id,season);save();if(statusChanged)persistTrackRow(id).then(()=>showToast(state.showStatus[id]==='completed'?'Serie finalizada automáticamente':'Serie guardada en Viendo')).catch(error=>showToast(error.message));if(index<0){const missing=previousEpisodeKeys(id,season,episode,list);if(check===previousCheck&&list.includes(key)&&missing.length)showPreviousPrompt(id,season,missing)}},true);
+document.addEventListener('click',event=>{const action=event.target.closest('[data-action]')?.dataset.action;if(!['episode-real','confirm-previous'].includes(action))return;event.preventDefault();event.stopImmediatePropagation();
+  if(action==='confirm-previous'){confirmPrevious(pendingPrevious);return}
+  if(pendingPrevious?.saving)return;
+  dismissPrevious();
+  const button=event.target.closest('[data-action="episode-real"]'),id=button.dataset.id,season=Number(button.dataset.season),episode=Number(button.dataset.ep),key=`${season}-${episode}`,list=state.watchedEpisodes[id]||[],index=list.indexOf(key),check=++previousCheck;if(index>=0){list.splice(index,1);state.history=state.history.filter(item=>!(item.showId==id&&item.episode===`T${season} · E${episode}`));showToast('Episodio desmarcado')}else{list.push(key);addHistory(id,[key]);showToast('Episodio visto')}state.watchedEpisodes[id]=list;state.watching[id]=list.length;state.showStatus[id]=state.showStatus[id]||'watching';const statusChanged=reconcileShowStatus(SHOWS.find(show=>show.id==id),{episodeChanged:true});updateEpisodeUI(id,season);save();if(statusChanged)persistTrackRow(id).then(()=>showToast(state.showStatus[id]==='completed'?'Serie finalizada automáticamente':'Serie guardada en Viendo')).catch(error=>showToast(error.message));if(index<0){const missing=previousEpisodeKeys(id,season,episode,list);if(check===previousCheck&&list.includes(key)&&missing.length)showPreviousPrompt(id,season,missing)}},true);
 document.addEventListener('click',event=>{if(!event.target.closest('[data-action="export"]'))return;event.preventDefault();event.stopImmediatePropagation();const backup={version:4,exportedAt:new Date().toISOString(),state,catalog:serverSnapshot().catalog},blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='maraton-copia.json';link.click();URL.revokeObjectURL(url)},true);
 document.addEventListener('click',async e=>{const v=e.target.closest('[data-view]')?.dataset.view,show=e.target.closest('[data-show]')?.dataset.show,a=e.target.closest('[data-action]'),id=a?.dataset.id;if(v)render(v);if(show)openShow(show);if(!a)return;if(a.dataset.action==='close')dialog.close();if(a.dataset.action==='toggle-list'){const n=+id,i=state.watchlist.indexOf(n);i>=0?state.watchlist.splice(i,1):state.watchlist.push(n);save();showToast(i>=0?'Eliminada de tu lista':'Añadida a tu lista');if(dialog.open)openShow(n);else render();}if(a.dataset.action==='watch-next'){state.watching[id]=Math.min((state.watching[id]||0)+1,SHOWS.find(s=>s.id==id).episodes);save();showToast('Progreso actualizado');openShow(id);}if(a.dataset.action==='episode'){state.watching[id]=+a.dataset.ep;save();showToast('Episodio marcado');openShow(id);}if(a.dataset.action==='export'){const backup={version:3,exportedAt:new Date().toISOString(),state,catalog:SHOWS.filter(s=>s.tmdbId)};const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='maraton-copia.json';link.click();URL.revokeObjectURL(url);}if(a.dataset.action==='import-tvtime')document.querySelector('#tvtimeFiles').click();if(a.dataset.action==='confirm-tvtime')confirmTvTimeImport();if(a.dataset.action==='cancel-import')importDialog.close();if(a.dataset.action==='logout'){try{await saveInFlight}catch{}await apiFetch('./api.php?action=logout',{method:'POST'});localStorage.removeItem(backupKey());localStorage.removeItem('maraton-state');localStorage.removeItem('maraton-tmdb-token');localStorage.removeItem('maraton-catalog');location.reload()}});
 document.addEventListener('click',event=>{const button=event.target.closest('[data-action="toggle-list"]');if(button)queueMicrotask(()=>persistTrackRow(button.dataset.id).catch(error=>showToast(error.message)))});
