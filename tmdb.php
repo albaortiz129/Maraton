@@ -68,7 +68,10 @@ function serveTmdb(PDO $db):never {
     consumeActionLimit($db,'tmdb-upstream',600,60);session_write_close();
     $context=stream_context_create(['http'=>['timeout'=>12,'follow_location'=>0,'ignore_errors'=>true,'header'=>"Authorization: Bearer $token\r\nAccept: application/json\r\n"]]);
     $raw=@file_get_contents('https://api.themoviedb.org/3'.$path,false,$context,0,2097153);
-    if($raw===false||strlen($raw)>2097152||!preg_match('~^HTTP/\S+ 200\b~',$http_response_header[0]??'')||!is_array(json_decode($raw,true)))out(['error'=>'No se pudo consultar el catálogo. Inténtalo más tarde'],502);
+    preg_match('~^HTTP/\S+ (\d{3})~',$http_response_header[0]??'',$status);
+    $upstream=(int)($status[1]??0);
+    if($upstream===404)out(['error'=>'No se encontró el recurso en TMDB'],404);
+    if($raw===false||strlen($raw)>2097152||$upstream!==200||!is_array(json_decode($raw,true)))out(['error'=>'No se pudo consultar el catálogo. Inténtalo más tarde'],502,$upstream);
     if($alternate)$raw=json_encode(alternateTimes($match[1],json_decode($raw,true)));
     $q=$db->prepare('DELETE FROM tmdb_cache WHERE expires<?');$q->execute([time()]);
     $used=(int)$db->query('SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM tmdb_cache')->fetchColumn();

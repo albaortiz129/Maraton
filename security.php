@@ -1,6 +1,80 @@
 <?php
 declare(strict_types=1);
 
+// Keep identifiers local. A later write only closes a failed mark if it committed
+// the same requested state for that account, title, season and episode.
+function progressIncident(PDO $db,int $uid,int $show,array $episodes,bool $watched,bool $saved):void {
+    if(getenv('MARATON_ALERTS')!=='1'||$db->inTransaction())return;
+    try{
+        if($saved){
+            if(!$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress_incidents'")->fetchColumn())return;
+            $q=$db->prepare('SELECT id,season,episode FROM progress_incidents WHERE user_id=? AND show_id=? AND wanted=? AND resolved_at IS NULL');
+            $q->execute([$uid,$show,(int)$watched]);
+            $pending=$q->fetchAll(PDO::FETCH_ASSOC);
+            if(!$pending)return;
+            $keys=[];
+            foreach($episodes as [$s,$e])$keys["$s-$e"]=true;
+            $close=$db->prepare('UPDATE progress_incidents SET resolved_at=? WHERE id=? AND resolved_at IS NULL AND
+                wanted=EXISTS(SELECT 1 FROM watched_episodes w WHERE w.user_id=progress_incidents.user_id AND w.show_id=progress_incidents.show_id
+                AND w.season=progress_incidents.season AND w.episode=progress_incidents.episode)');
+            $db->beginTransaction();
+            foreach($pending as $item){
+                if(isset($keys[$item['season'].'-'.$item['episode']]))$close->execute([time(),$item['id']]);
+            }
+        }else{
+            $db->exec('CREATE TABLE IF NOT EXISTS progress_incidents(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                show_id INTEGER,season INTEGER,episode INTEGER,wanted INTEGER,failed_at INTEGER,resolved_at INTEGER);
+                CREATE UNIQUE INDEX IF NOT EXISTS pending_progress ON progress_incidents(user_id,show_id,season,episode,wanted) WHERE resolved_at IS NULL');
+            $add=$db->prepare('INSERT INTO progress_incidents(user_id,show_id,season,episode,wanted,failed_at)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,show_id,season,episode,wanted) WHERE resolved_at IS NULL DO UPDATE SET failed_at=excluded.failed_at');
+            $db->beginTransaction();
+            foreach($episodes as [$s,$e])$add->execute([$uid,$show,$s,$e,(int)$watched,time()]);
+        }
+        $db->commit();
+    }catch(Throwable $e){
+        if($db->inTransaction())$db->rollBack();
+        error_log('Maraton: no se pudo registrar la incidencia de progreso');
+    }
+}
+
+// Only fixed descriptions may reach Telegram. Never store request or exception text.
+function recordServiceError(PDO $db,string $action,int $code,string $message,int $upstream=0):void {
+    $reason=match($action){
+        'tmdb'=>$code===503?'TMDB: falta configurar el catálogo':'TMDB: consulta del catálogo',
+        'image'=>match($message){
+            'Caché de imágenes llena'=>'Portadas: caché llena (512 MB)',
+            'No se pudo guardar la imagen'=>'Portadas: error al guardar en disco',
+            'Formato de imagen no válido'=>'Portadas: formato no válido',
+            default=>'Portadas: descarga desde TMDB'
+        },
+        'avatar','avatar_upload'=>'Foto de perfil: revisar extensión GD y almacenamiento',
+        'watch_time'=>'Tiempo visto: no se pudo guardar la duración',
+        'episode','episodes_bulk'=>'No se pudo guardar el progreso de capítulos',
+        'track'=>'No se pudo guardar el título',
+        'show_delete'=>'No se pudo quitar el título',
+        'register'=>'No se pudo crear la cuenta',
+        'change_password','password_reset_confirm'=>'No se pudo cambiar la contraseña',
+        'profile'=>'No se pudo guardar el perfil',
+        'admin_manage'=>'No se pudo completar la gestión de cuenta',
+        'data'=>'Error al leer o guardar la biblioteca',
+        default=>'Error de la aplicación'
+    };
+    if(in_array($action,['tmdb','image'],true)&&$code===502&&$message!=='Formato de imagen no válido'){
+        $reason.=' · '.match($upstream){
+            0=>'sin respuesta del proveedor',
+            200=>'respuesta no válida o demasiado grande',
+            401,403=>'acceso rechazado por TMDB ('.$upstream.')',
+            429=>'límite de solicitudes de TMDB',
+            default=>'proveedor HTTP '.$upstream
+        };
+    }
+    $db->exec('CREATE TABLE IF NOT EXISTS service_errors(slot INTEGER,code INTEGER,reason TEXT,n INTEGER,last_seen INTEGER,PRIMARY KEY(slot,code,reason))');
+    $now=time();
+    $db->prepare('INSERT INTO service_errors VALUES(?,?,?,1,?) ON CONFLICT(slot,code,reason)
+        DO UPDATE SET n=n+1,last_seen=excluded.last_seen')->execute([intdiv($now,900),$code,$reason,$now]);
+}
+
 // Additive guards only: existing user data is never removed to enforce quotas.
 function enforceWriteBudget(PDO $db, int $uid, array $input): void {
     $action=(string)($_GET['action']??'');

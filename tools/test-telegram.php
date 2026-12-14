@@ -1,5 +1,6 @@
 <?php
 require __DIR__.'/../docker/telegram.php';
+require_once __DIR__.'/../security.php';
 require __DIR__.'/monitor-maraton.php';
 $msg=['from'=>['id'=>123],'chat'=>['id'=>123,'type'=>'private'],'text'=>'/usuarios'];
 if(privateCommand($msg,'123')!=='/usuarios'||privateCommand($msg,'456')!=='')throw new LogicException('Owner');
@@ -33,4 +34,48 @@ if(!str_contains($alerts,'/bug 12')||!str_contains($alerts,'@test')||botAlerts($
 $monitor=[];
 foreach([false,false,true,false,false,false,false,true,true] as $i=>$ok)
     if((monitorChange($monitor,$ok,$i*60)!==null)!==in_array($i,[5,7],true))throw new LogicException('Outage');
+$db->exec("INSERT INTO notification_counts VALUES($slot,'error',2)");
+recordServiceError($db,'tmdb',502,'private@example.com',429);
+recordServiceError($db,'tmdb',502,'private@example.com',429);
+$firstError=botAlerts($db,$state);
+if(!str_contains($firstError,'límite de solicitudes')||!str_contains($firstError,'Casos en 24 h: 2')||
+   str_contains($firstError,'private@')||str_contains($firstError,'Errores internos'))throw new LogicException('Error details');
+$db->exec('UPDATE service_errors SET slot=slot-1,last_seen=last_seen-900');
+recordServiceError($db,'tmdb',502,'',429);
+if(botAlerts($db,$state)!=='')throw new LogicException('Repeated error');
+recordServiceError($db,'watch_time',500,'private@example.com');
+if(!str_contains(botAlerts($db,$state),'Tiempo visto'))throw new LogicException('Different failures');
+$details=botCommand($db,'/errores','');
+foreach(['/seguridad','/resumen'] as $command){
+    $summary=botCommand($db,$command,'');
+    if(!str_contains($summary,$details)||!str_contains($summary,'Tiempo visto')||
+       !str_contains($summary,'límite de solicitudes')||!str_contains($summary,'Último:'))throw new LogicException($command);
+}
+if(!str_contains($details,'Casos en 24 h: 3')||!str_contains($details,'sin detalle: 2')||str_contains($details,'private@'))throw new LogicException('Error history');
+foreach($state['incidents'] as &$last)$last-=3700;
+unset($last);
+recordServiceError($db,'tmdb',502,'',429);
+if(!str_contains(botAlerts($db,$state),'TMDB'))throw new LogicException('Recurring incident');
+putenv('MARATON_ALERTS=1');
+$db->exec('CREATE TABLE watched_episodes(user_id INTEGER,show_id INTEGER,season INTEGER,episode INTEGER)');
+progressIncident($db,2,90,[[1,4],[1,5]],true,false);
+progressIncident($db,2,90,[[1,4]],true,false);
+if(!str_contains(botAlerts($db,$state),'2 cambios')||botAlerts($db,$state)!=='')throw new LogicException('Pending');
+$db->exec('INSERT INTO watched_episodes VALUES(1,90,1,4),(2,90,1,6)');
+progressIncident($db,1,90,[[1,4]],true,true);
+progressIncident($db,2,90,[[1,6]],true,true);
+progressIncident($db,2,90,[[1,4]],false,true);
+progressIncident($db,2,90,[[1,4]],true,true);
+if(botAlerts($db,$state)!=='')throw new LogicException('Unrelated or uncommitted');
+$db->exec('INSERT INTO watched_episodes VALUES(2,90,1,4)');
+progressIncident($db,2,90,[[1,4]],true,true);
+$partial=botAlerts($db,$state);
+if(!str_contains($partial,'1 cambio confirmado')||!str_contains($partial,'pendiente de confirmar: 1'))throw new LogicException('Partial');
+$db->exec('INSERT INTO watched_episodes VALUES(2,90,1,5)');
+progressIncident($db,2,90,[[1,4],[1,5]],true,true);
+if(!str_contains(botAlerts($db,$state),'No quedan')||botAlerts($db,$state)!=='')throw new LogicException('Recovery');
+progressIncident($db,2,90,[[1,4]],false,false);
+$db->exec('DELETE FROM watched_episodes WHERE user_id=2 AND episode=4');
+progressIncident($db,2,90,[[1,4]],false,true);
+if(!str_contains(botAlerts($db,$state),'1 cambio confirmado')||!str_contains(botInfo($db)['/errores'],'3 cambios confirmados'))throw new LogicException('Unmark');
 echo "Telegram: OK\n";
