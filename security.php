@@ -1,9 +1,42 @@
 <?php
 declare(strict_types=1);
 
-// Keep identifiers local. A later write only closes a failed mark if it committed
+// A rollback can remove the title's first catalog entry. Retain only its label
+// and type for the private admin alert, never the rest of the submitted payload.
+function rememberIncidentTitle(PDO $db,int $uid,int $id,?array $show):void {
+    $db->exec('CREATE TABLE IF NOT EXISTS incident_titles(
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,show_id INTEGER,
+        title TEXT,kind TEXT,PRIMARY KEY(user_id,show_id))');
+    $q=$db->prepare('SELECT payload FROM saved_shows WHERE user_id=? AND show_id=?');
+    $q->execute([$uid,$id]);
+    $stored=json_decode((string)$q->fetchColumn(),true);
+    $title=$stored['title']??$show['title']??'';
+    $title=is_string($title)?mb_substr(trim($title),0,120):'';
+    $kind=($stored['contentType']??$show['contentType']??'tv')==='movie'?'movie':'tv';
+    $db->prepare('INSERT OR REPLACE INTO incident_titles VALUES(?,?,?,?)')->execute([$uid,$id,$title,$kind]);
+}
+function trackIncident(PDO $db,int $uid,int $id,?array $show,bool $saved):void {
+    $scope=$GLOBALS['retryScope']??null;
+    if(!$scope||getenv('MARATON_ALERTS')!=='1'||$db->inTransaction())return;
+    try{
+        if($saved){
+            if($db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='track_incidents'")->fetchColumn())
+                $db->prepare('UPDATE track_incidents SET resolved_at=? WHERE scope=? AND user_id=? AND show_id=? AND resolved_at IS NULL')->execute([time(),$scope,$uid,$id]);
+            return;
+        }
+        $db->exec('CREATE TABLE IF NOT EXISTS track_incidents(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            show_id INTEGER,scope TEXT,failed_at INTEGER,resolved_at INTEGER);
+            CREATE UNIQUE INDEX IF NOT EXISTS pending_track ON track_incidents(scope) WHERE resolved_at IS NULL');
+        rememberIncidentTitle($db,$uid,$id,$show);
+        $db->prepare('INSERT INTO track_incidents(user_id,show_id,scope,failed_at) VALUES(?,?,?,?)
+            ON CONFLICT(scope) WHERE resolved_at IS NULL DO UPDATE SET failed_at=excluded.failed_at')->execute([$uid,$id,$scope,time()]);
+        $GLOBALS['titleFailureRecorded']=true;
+    }catch(Throwable $e){error_log('Maraton: no se pudo registrar la incidencia de título');}
+}
+// A later write only closes a failed mark if it committed
 // the same requested state for that account, title, season and episode.
-function progressIncident(PDO $db,int $uid,int $show,array $episodes,bool $watched,bool $saved):void {
+function progressIncident(PDO $db,int $uid,int $show,array $episodes,bool $watched,bool $saved,?array $metadata=null):void {
     if(getenv('MARATON_ALERTS')!=='1'||$db->inTransaction())return;
     try{
         if($saved){
@@ -26,6 +59,7 @@ function progressIncident(PDO $db,int $uid,int $show,array $episodes,bool $watch
                 id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
                 show_id INTEGER,season INTEGER,episode INTEGER,wanted INTEGER,failed_at INTEGER,resolved_at INTEGER);
                 CREATE UNIQUE INDEX IF NOT EXISTS pending_progress ON progress_incidents(user_id,show_id,season,episode,wanted) WHERE resolved_at IS NULL');
+            rememberIncidentTitle($db,$uid,$show,$metadata);
             $add=$db->prepare('INSERT INTO progress_incidents(user_id,show_id,season,episode,wanted,failed_at)
                 VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,show_id,season,episode,wanted) WHERE resolved_at IS NULL DO UPDATE SET failed_at=excluded.failed_at');
             $db->beginTransaction();
@@ -71,6 +105,9 @@ function confirmRetry(PDO $db,?string $scope):void {
 }
 // Only fixed descriptions may reach Telegram. Never store request or exception text.
 function recordServiceError(PDO $db,string $action,int $code,string $message,int $upstream=0):void {
+    if($action==='track'&&!empty($GLOBALS['titleFailureRecorded']))return;
+    // Cover lookups use the catalog endpoint as well as the image proxy.
+    if($action==='tmdb'&&preg_match('~^/(movie|tv)/[0-9]+/images(?:\?|$)~',(string)($_GET['path']??'')))return;
     $reason=match($action){
         'tmdb'=>$code===503?'TMDB: falta configurar el catálogo':'TMDB: consulta del catálogo',
         'image'=>match($message){

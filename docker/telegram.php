@@ -49,50 +49,98 @@ function recentErrors(PDO $db):array {
     if(!$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_errors'")->fetchColumn())return [];
     $cutoff=intdiv(time(),900)-96;
     return $db->query("SELECT code,reason,SUM(n) AS total,MAX(last_seen) AS latest FROM service_errors
-        WHERE slot>$cutoff GROUP BY code,reason ORDER BY latest DESC")->fetchAll(PDO::FETCH_ASSOC);
+        WHERE slot>$cutoff AND reason NOT LIKE 'Portadas:%' GROUP BY code,reason ORDER BY latest DESC")->fetchAll(PDO::FETCH_ASSOC);
 }
 function errorLine(array $row):string {
     $time=(new DateTimeImmutable('@'.$row['latest']))->setTimezone(new DateTimeZone('Europe/Madrid'));
     return $row['reason']." · HTTP ".$row['code']."\nÚltimo: ".$time->format('d/m H:i')." · Casos en 24 h: ".$row['total'];
 }
+function incidentLabel(string $value):string {
+    $value=preg_replace('/[\p{C}\s]+/u',' ',trim($value));
+    return mb_substr(preg_replace('~https?://\S+|\S+@\S+~iu','[oculto]',$value),0,120);
+}
 function progressStatus(PDO $db,?array &$state=null):string {
-    if(!$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress_incidents'")->fetchColumn())return '';
+    $tables=$db->query("SELECT name FROM sqlite_master WHERE type='table'")->fetchAll(PDO::FETCH_COLUMN);
     $cutoff=time()-86400;
-    $open=0;$resolved=0;$last=0;$newOpen=0;$newDone=0;
-    $cursor=$state['progressId']??0;
-    $seen=[];
-    foreach($db->query("SELECT id,resolved_at FROM progress_incidents WHERE resolved_at IS NULL OR resolved_at>=$cutoff") as $row){
-        $id=(int)$row['id'];
-        $cursor=max($cursor,$id);
-        if($row['resolved_at']===null){
-            $open++;
-            if($id>($state['progressId']??0))$newOpen++;
-        }else{
-            $resolved++;
-            $last=max($last,(int)$row['resolved_at']);
-            if(!isset($state['confirmed'][$id]))$newDone++;
-            $seen[$id]=1;
+    $lines=[];$groups=[];$open=0;$resolved=0;$newOpen=0;$newDone=0;
+    $titles=in_array('incident_titles',$tables,true);
+    $catalog=in_array('saved_shows',$tables,true);
+    foreach(['progress_incidents','track_incidents'] as $table){
+        if(!in_array($table,$tables,true))continue;
+        $track=$table==='track_incidents';
+        $idKey=$track?'trackId':'progressId';
+        $doneKey=$track?'trackConfirmed':'confirmed';
+        $cursor=$state[$idKey]??0;
+        $seen=[];
+        $fields=$track?'NULL AS season,NULL AS episode,NULL AS wanted':'i.season,i.episode,i.wanted';
+        $fields.=$titles?',t.title,t.kind':',NULL AS title,NULL AS kind';
+        $join=$titles?' LEFT JOIN incident_titles t ON t.user_id=i.user_id AND t.show_id=i.show_id':'';
+        if($catalog){
+            $fields.=",CASE WHEN t2.payload IS NOT NULL AND ".($titles?'t.title IS NULL':'1')." THEN t2.payload END AS fallback";
+            $join.=' LEFT JOIN saved_shows t2 ON t2.user_id=i.user_id AND t2.show_id=i.show_id';
+        }
+        $sql="SELECT i.id,i.user_id,i.show_id,i.resolved_at,i.failed_at,u.username,$fields
+            FROM $table i JOIN users u ON u.id=i.user_id $join
+            WHERE i.resolved_at IS NULL OR i.resolved_at>=$cutoff ORDER BY i.id";
+        foreach($db->query($sql) as $row){
+            $id=(int)$row['id'];
+            $cursor=max($cursor,$id);
+            $done=$row['resolved_at']!==null;
+            if($done){
+                $resolved++;$seen[$id]=1;
+                if(isset($state[$doneKey][$id]))continue;
+                $newDone++;
+            }else{
+                $open++;
+                if($id<=($state[$idKey]??0))continue;
+                $newOpen++;
+            }
+            $fallback=json_decode($row['fallback']??'{}',true);
+            $movie=($row['kind']??$fallback['contentType']??'tv')==='movie';
+            $key=implode(':',[$table,$done?1:0,$row['user_id'],$row['show_id'],$row['wanted'],$row['season']]);
+            if(!isset($groups[$key])){
+                $title=incidentLabel((string)($row['title']??$fallback['title']??''))?:'Título #'.$row['show_id'];
+                $who='@'.incidentLabel($row['username']);
+                $operation=$track?'guardar en la biblioteca':($row['wanted']?'marcar como visto':'desmarcar');
+                $groups[$key]=['label'=>($done?'✅ Guardado confirmado':'🔴 No se pudo '.$operation)." · $who\n".($movie?'Película':'Serie').": $title",
+                    'season'=>!$track&&!$movie?$row['season']:null,'episodes'=>[],'time'=>0];
+            }
+            if($groups[$key]['season']!==null)$groups[$key]['episodes'][]=(int)$row['episode'];
+            $groups[$key]['time']=max($groups[$key]['time'],(int)($row['resolved_at']??$row['failed_at']));
+        }
+        if($state!==null){
+            $state[$idKey]=$cursor;
+            $state[$doneKey]=$seen;
+            $db->exec("DELETE FROM $table WHERE resolved_at<$cutoff");
         }
     }
-    $lines=[];
-    if($state!==null){
-        $state['progressId']=$cursor;
-        $state['confirmed']=$seen;
-        $db->exec("DELETE FROM progress_incidents WHERE resolved_at<$cutoff");
-        if(!$newOpen&&!$newDone)return '';
+    if($state!==null&&$titles){
+        $conditions=[];
+        foreach(['progress_incidents','track_incidents'] as $table){
+            if(in_array($table,$tables,true))$conditions[]="NOT EXISTS(SELECT 1 FROM $table i WHERE i.user_id=incident_titles.user_id AND i.show_id=incident_titles.show_id)";
+        }
+        if($conditions)$db->exec('DELETE FROM incident_titles WHERE '.implode(' AND ',$conditions));
+    }
+    if($state!==null&&!$newOpen&&!$newDone)return '';
+    foreach($groups as $group){
+        $label=$group['label'];
+        $episodes=$group['episodes'];
+        if($episodes){
+            sort($episodes);
+            $label.=' · T'.$group['season'].' · E'.implode(', ',array_slice($episodes,0,10));
+            if(count($episodes)>10)$label.=' y '.(count($episodes)-10).' más';
+        }
+        $lines[]=$label.' · '.(new DateTimeImmutable('@'.$group['time']))->setTimezone(new DateTimeZone('Europe/Madrid'))->format('d/m H:i');
     }
     $count=$state===null?$resolved:$newDone;
-    if($count){
-        $hour=(new DateTimeImmutable('@'.$last))->setTimezone(new DateTimeZone('Europe/Madrid'))->format('d/m H:i');
-        $lines[]="✅ Progreso guardado tras un fallo: $count ".($count===1?'cambio confirmado':'cambios confirmados')." · $hour";
-    }
-    if($open)$lines[]="⏳ Fallo al guardar capítulos · HTTP 500\nProgreso pendiente de confirmar: $open ".($open===1?'cambio':'cambios').". Aún no consta un guardado correcto.";
+    if($count)$lines[]="$count ".($count===1?'cambio confirmado':'cambios confirmados');
+    if($open)$lines[]="⏳ Progreso pendiente de confirmar: $open ".($open===1?'cambio':'cambios').'.';
     elseif($count)$lines[]='No quedan cambios de progreso pendientes de confirmar.';
     return implode("\n",$lines);
 }
 function serviceStatus(PDO $db,?array &$state=null):string {
     if(!$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_pending'")->fetchColumn())return '';
-    $labels=['tmdb'=>'Consulta a TMDB completada','image'=>'Portada descargada y guardada',
+    $labels=['tmdb'=>'Consulta a TMDB completada',
         'avatar_upload'=>'Foto de perfil guardada','avatar'=>'Foto de perfil guardada',
         'watch_time'=>'Guardado de duraciones completado','profile'=>'Perfil guardado',
         'track'=>'Título guardado','show_delete'=>'Título eliminado','register'=>'Cuenta creada',
@@ -100,10 +148,10 @@ function serviceStatus(PDO $db,?array &$state=null):string {
         'admin_manage'=>'Acción de administración completada','data'=>'Biblioteca guardada'];
     $cutoff=time()-86400;
     $cursor=(int)($state['recoveryId']??0);
-    $pending=$db->query('SELECT reason,COUNT(*) FROM service_pending GROUP BY reason')->fetchAll(PDO::FETCH_KEY_PAIR);
+    $pending=$db->query("SELECT reason,COUNT(*) FROM service_pending WHERE action<>'image' GROUP BY reason")->fetchAll(PDO::FETCH_KEY_PAIR);
     $lines=[];
     $q=$db->prepare('SELECT action,reason,COUNT(*) AS n,MAX(confirmed) AS latest,MAX(id) AS last_id
-        FROM service_recovered WHERE id>? AND confirmed>=? GROUP BY action,reason ORDER BY latest DESC');
+        FROM service_recovered WHERE id>? AND confirmed>=? AND action<>\'image\' GROUP BY action,reason ORDER BY latest DESC');
     $q->execute([$cursor,$cutoff]);
     foreach($q as $row){
         $cursor=max($cursor,(int)$row['last_id']);

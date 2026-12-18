@@ -9,6 +9,7 @@ if(privateCommand($msg,'123')!=='')throw new LogicException('Group');
 $db=new PDO('sqlite::memory:');
 $db->exec("CREATE TABLE users(id INTEGER,auth_version INTEGER,created_at TEXT,username TEXT,suspended INTEGER);
  INSERT INTO users VALUES(1,1,'2020-01-01','owner',0);
+ CREATE TABLE saved_shows(user_id INTEGER,show_id INTEGER,payload TEXT);
  CREATE TABLE account_activity(user_id INTEGER PRIMARY KEY,last_day TEXT);
  CREATE TABLE login_attempts(attempts INTEGER,window_started INTEGER);
  CREATE TABLE bug_reports(id INTEGER PRIMARY KEY,user_id INTEGER,message TEXT,resolved INTEGER);
@@ -78,9 +79,16 @@ progressIncident($db,2,90,[[1,4]],false,false);
 $db->exec('DELETE FROM watched_episodes WHERE user_id=2 AND episode=4');
 progressIncident($db,2,90,[[1,4]],false,true);
 if(!str_contains(botAlerts($db,$state),'1 cambio confirmado')||!str_contains(botInfo($db)['/errores'],'3 cambios confirmados'))throw new LogicException('Unmark');
+$retryScope=retryScope('image',1,['path'=>'/t/p/w500/a.jpg']);
+recordServiceError($db,'image',502,'No se pudo cargar la imagen');
+$_GET['path']='/tv/123/images?language=es';
+recordServiceError($db,'tmdb',502,'',403);
+unset($_GET['path']);
+if(botAlerts($db,$state)!==''||str_contains(botInfo($db)['/resumen'],'Portadas:'))throw new LogicException('Cover alert');
+confirmRetry($db,$retryScope);
+if(botAlerts($db,$state)!==''||str_contains(botInfo($db)['/errores'],'Portadas:'))throw new LogicException('Cover recovery');
 foreach([
     ['tmdb',['path'=>'/movie/1'],['path'=>'/movie/2']],
-    ['image',['path'=>'/t/p/w500/a.jpg'],['path'=>'/t/p/w500/b.jpg']],
     ['profile',['name'=>'A','email'=>'hidden@example.com'],['name'=>'B']],
     ['track',['showId'=>12,'status'=>'watching'],['showId'=>12,'status'=>'completed']],
     ['admin_manage',['id'=>5,'operation'=>'restore'],['id'=>5,'operation'=>'remove']],
@@ -98,4 +106,18 @@ foreach([
     if(!str_contains($notice,'Operaciones recuperadas: 1')||str_contains($notice,'hidden@')||botAlerts($db,$state)!=='')throw new LogicException('Recovery '.$action);
 }
 if(!str_contains(botInfo($db)['/errores'],'Perfil guardado'))throw new LogicException('Recovery report');
+$series=['title'=>'Prueba de serie','contentType'=>'tv'];
+$film=['title'=>'Prueba de película','contentType'=>'movie'];
+progressIncident($db,1,123,[[2,4],[2,5]],true,false,$series);
+progressIncident($db,2,123,[[2,6]],true,false,$series);
+progressIncident($db,2,444,[[1,1]],true,false,$film);
+$notice=botAlerts($db,$state);
+foreach(["@owner\nSerie: Prueba de serie · T2 · E4, 5","@test\nSerie: Prueba de serie · T2 · E6","@test\nPelícula: Prueba de película"] as $line)
+    if(!str_contains($notice,$line))throw new LogicException('Missing title: '.$line);
+if(str_contains($notice,'T1 · E1')||botAlerts($db,$state)!=='')throw new LogicException('Movie or duplicate');
+$retryScope=retryScope('track',2,['showId'=>444]);
+trackIncident($db,2,444,$film,false);
+if(!str_contains(botAlerts($db,$state),"@test\nPelícula: Prueba de película"))throw new LogicException('Track alert');
+trackIncident($db,2,444,$film,true);
+if(!str_contains(botAlerts($db,$state),"Guardado confirmado · @test\nPelícula: Prueba de película"))throw new LogicException('Track recovery');
 echo "Telegram: OK\n";
